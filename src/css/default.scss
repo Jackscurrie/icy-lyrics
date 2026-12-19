@@ -117,31 +117,6 @@
   }
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage
-  .ContentBox
-  .LyricsContainer
-  .LyricsContent {
-
-  .LyricsNotice {
-    top: 8cqh;
-    left: var(--LyricsLeftSidePadding);
-    transform: none;
-    width: 80cqw;
-    align-items: flex-start;
-    text-align: start;
-
-    .notice-descriptor {
-      font-size: clamp(1rem, 3.5cqw, 2.5rem);
-    }
-
-    .notice-footer {
-      font-size: clamp(0.85rem, 3.5cqw, 1.45rem);
-    }
-  }
-}
-
-
 /* Take the elapsed time out of normal layout flow to avoid document-wide reflow
  * when the text updates every second. The progress bar is offset manually to
  * preserve spacing.

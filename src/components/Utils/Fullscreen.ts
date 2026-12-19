@@ -16,12 +16,10 @@ import {
 import { $currentLyricsData, $fullscreenRevealMode } from "../../utils/stores.ts";
 import { $forceCompactMode, $isNowBarOpen } from "../../utils/uiState.ts";
 import Global from "../Global/Global.ts";
-import PageView, { Compactify, GetPageRoot, PageContainer, Tooltips } from "../Pages/PageView.ts";
+import PageView, { Compactify, GetPageRoot, PageContainer } from "../Pages/PageView.ts";
 import { EnableCompactMode, IsCompactMode } from "./CompactMode.ts";
-import { CleanUpNowBarComponents, CloseNowBar, DeregisterNowBarBtn, OpenNowBar } from "./NowBar.ts";
+import { CloseNowBar, OpenNowBar } from "./NowBar.ts";
 import TransferElement from "./TransferElement.ts";
-import { IsPIP } from "./PopupLyrics.ts";
-import { Spring } from "../../modules/Spring.ts";
 import { Maid } from "../../modules/Maid.ts";
 import Scheduler from "../../modules/Scheduler.ts";
 import {
@@ -46,6 +44,8 @@ import "../../css/fullscreen-views.css";
 export type { FullscreenHost, FullscreenView } from "../../utils/FullscreenPresentation.ts";
 
 let cinemaViewOpen = false;
+let hostGeneration = 0;
+let pendingFullscreenExit: Promise<void> | null = null;
 
 const Fullscreen = {
   Open,
@@ -57,6 +57,9 @@ const Fullscreen = {
   ResetView,
   EnsureViewControls,
   IsOpen: false,
+  get IsClosing() {
+    return pendingFullscreenExit !== null;
+  },
   CurrentHost: "closed" as FullscreenHost,
   CurrentView: "mixed" as FullscreenView,
   get CinemaViewOpen() {
@@ -69,115 +72,38 @@ const Fullscreen = {
 
 const ControlsMaid = new Maid();
 
-const controlsOpacitySpring = new Spring(0, 2, 2, 0); // Goal: 0.65
-const artworkBrightnessSpring = new Spring(0, 2, 2, 0); // Goal: 0.78
-
-let animationLastTimestamp: number | undefined;
-
-let visualsApplied = false;
-let pageHover = false;
-let mediaBoxHover = false;
+const toolbarIdleMs = 1000;
+let controlsPage: HTMLElement | null = null;
 
 let lastPageMouseMove: number | undefined;
+let activeMediaBox: HTMLElement | null = null;
 
 const Page_MouseMove = () => {
-  pageHover = true;
+  if (!controlsPage) return;
   lastPageMouseMove = performance.now();
-  ToggleControls();
-  if (!mediaBoxHover) {
-    MouseMoveChecker();
-  }
+  if (ControlsMaid.Has("MouseMoveChecker")) return;
+  controlsPage.classList.add("FullscreenPointerActive");
+  scheduleControlsFade(toolbarIdleMs);
 };
 
-const MouseMoveChecker = () => {
-  const now = performance.now();
-  if (lastPageMouseMove !== undefined && now - lastPageMouseMove >= 750 && !mediaBoxHover) {
-    animationLastTimestamp = now;
-    ToggleControls(true);
+// Idle detection doesn't need a frame loop. Keep a single deadline and extend
+// it only when it fires early, even for high-polling-rate pointing devices.
+const scheduleControlsFade = (delay: number) => {
+  ControlsMaid.Give(Scheduler.Timeout(() => {
     ControlsMaid.Clean("MouseMoveChecker");
-    return;
-  }
-  ControlsMaid.Give(Scheduler.OnPreRender(MouseMoveChecker), "MouseMoveChecker");
+    if (lastPageMouseMove === undefined) return;
+    const remaining = toolbarIdleMs - (performance.now() - lastPageMouseMove);
+    if (remaining > 0) scheduleControlsFade(Math.ceil(remaining));
+    else controlsPage?.classList.remove("FullscreenPointerActive");
+  }, delay), "MouseMoveChecker");
 };
 
-const RunMediaBoxAnimation = () => {
-  const timestampNow = performance.now();
-
-  if (animationLastTimestamp !== undefined) {
-    const deltaTime = (timestampNow - animationLastTimestamp) / 1000;
-    const controlsOpacity = controlsOpacitySpring.Step(deltaTime);
-    const artworkBrightness = artworkBrightnessSpring.Step(deltaTime);
-
-    const MediaBox = PageContainer?.querySelector<HTMLElement>(
-      ".ContentBox .NowBar .Header .MediaBox"
-    );
-
-    if (MediaBox) {
-      MediaBox.style.setProperty("--ArtworkBrightness", artworkBrightness.toString());
-      MediaBox.style.setProperty("--ControlsOpacity", controlsOpacity.toString());
-    }
-
-    if (controlsOpacitySpring.CanSleep() && artworkBrightnessSpring.CanSleep()) {
-      animationLastTimestamp = undefined;
-      visualsApplied = false;
-      return;
-    }
-  }
-
-  animationLastTimestamp = timestampNow;
-
-  ControlsMaid.Give(Scheduler.OnPreRender(RunMediaBoxAnimation), "MediaBoxAnimation");
-};
-
-// While a slider handle is being dragged the pointer regularly leaves the MediaBox,
-// and `MediaBox_MouseOut` fires unconditionally — without this latch the controls
-// would fade out from under the cursor mid-drag.
-let controlsDragLock = false;
-
+// Keep controls visible during drags that started on the cover, even if
+// the pointer leaves it. The separate timeline below the cover stays independent.
 export const SetControlsDragLock = (locked: boolean) => {
-  if (controlsDragLock === locked) return;
-  controlsDragLock = locked;
-  // Re-evaluate once the drag is over so the controls settle into whatever the
-  // hover state became while we were ignoring it.
-  if (!locked) ToggleControls(true);
-};
-
-const ToggleControls = (force: boolean = false) => {
-  if (controlsDragLock) return;
-
-  const now = performance.now();
-
-  const getControlsOpacityGoal = () => {
-    if (lastPageMouseMove !== undefined && now - lastPageMouseMove >= 750) {
-      return 0;
-    } else if (pageHover && !mediaBoxHover) {
-      return 0.65;
-    } else if (mediaBoxHover) {
-      return 0.985;
-    } else {
-      return 0;
-    }
-  };
-
-  const getArtworkBrightnessGoal = () => {
-    if (lastPageMouseMove !== undefined && now - lastPageMouseMove >= 750) {
-      return 1;
-    } else if (pageHover && !mediaBoxHover) {
-      return 0.78;
-    } else if (mediaBoxHover) {
-      return 0.55;
-    } else {
-      return 1;
-    }
-  };
-
-  controlsOpacitySpring.SetGoal(getControlsOpacityGoal());
-  artworkBrightnessSpring.SetGoal(getArtworkBrightnessGoal());
-
-  if (force || visualsApplied === false) {
-    visualsApplied = true;
-    RunMediaBoxAnimation();
-  }
+  if (!activeMediaBox) return;
+  if (!locked) activeMediaBox.classList.remove("ControlsDragging");
+  else if (activeMediaBox.matches(":hover")) activeMediaBox.classList.add("ControlsDragging");
 };
 
 let MediaBoxEventAbortController: AbortController | undefined;
@@ -190,6 +116,22 @@ const activeLyricsFlipElements = new Set<HTMLElement>();
 const activeViewTransitionElements = new Set<HTMLElement>();
 let lyricsPresentationPendingExit = false;
 let fullscreenEntryAnimationGeneration = 0;
+
+function waitForPageSlide(page: HTMLElement): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(fallback);
+      page.removeEventListener("transitionend", onEnd);
+      resolve();
+    };
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === page && event.propertyName === "transform") finish();
+    };
+    // Covers detached pages and clients where a transition does not start.
+    const fallback = setTimeout(finish, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 130 : 650);
+    page.addEventListener("transitionend", onEnd);
+  });
+}
 
 const nextAnimationFrame = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -211,7 +153,7 @@ const runFullscreenEntryAnimation = async (page: HTMLElement) => {
   }
 
   page.classList.remove("frame_F_Enter");
-  await new Promise((resolve) => setTimeout(resolve, 650));
+  await waitForPageSlide(page);
   if (generation === fullscreenEntryAnimationGeneration) {
     page.classList.remove("frame_F_Entering");
   }
@@ -222,63 +164,42 @@ const cancelFullscreenEntryAnimation = (page?: HTMLElement | null) => {
   page?.classList.remove("frame_F_Enter", "frame_F_Entering");
 };
 
-const MediaBox_MouseIn = () => {
-  mediaBoxHover = true;
-  pageHover = true;
-  ToggleControls();
-  ControlsMaid.Clean("MouseMoveChecker");
-};
-
-const MediaBox_MouseOut = () => {
-  mediaBoxHover = false;
-  pageHover = true;
-  ToggleControls();
-};
-
-const MediaBox_MouseMove = () => {
-  mediaBoxHover = true;
-  pageHover = true;
-  ControlsMaid.Clean("MouseMoveChecker");
-  ToggleControls();
-};
-const Page_MouseIn = () => {
-  mediaBoxHover = false;
-  pageHover = true;
-  ToggleControls();
-};
-
 const Page_MouseOut = () => {
-  mediaBoxHover = false;
-  pageHover = false;
-  ToggleControls();
+  controlsPage?.classList.remove("FullscreenPointerActive");
   ControlsMaid.Clean("MouseMoveChecker");
+  lastPageMouseMove = undefined;
 };
 
 export const ExitFullscreenElement = async () => {
   if (document.fullscreenElement) {
     await document.exitFullscreen();
   }
-  setTimeout(Compactify, 1000);
+  Compactify();
 };
 
 export const EnterIcyLyricsFullscreen = async () => {
-  const mainElement = document.querySelector<HTMLElement>("#main");
-  if (mainElement) {
-    mainElement.style.display = "none";
-  }
-
+  const generation = hostGeneration;
   try {
     if (!document.fullscreenElement) {
       await document.documentElement.requestFullscreen();
     }
   } catch (err: unknown) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    console.error(`Fullscreen error: ${errorMessage}`);
+    if (generation !== hostGeneration || !Fullscreen.IsOpen) return;
+    // Browser user activation can expire during route setup. Keep the
+    // working cinema surface, its Escape handler and the retry button.
+    console.warn("Icy Lyrics: document fullscreen unavailable, using cinema", err);
+    SetHost("cinema");
+    Compactify();
+    PageView.AppendViewControls(true);
+    return;
   }
 
-  document.documentElement.focus();
-
-  setTimeout(Compactify, 1000);
+  if (generation === hostGeneration && Fullscreen.IsOpen && !Fullscreen.CinemaViewOpen) {
+    document.documentElement.focus();
+    const wasCompact = IsCompactMode();
+    Compactify();
+    if (wasCompact !== IsCompactMode()) PageView.AppendViewControls(true);
+  }
 };
 
 function CleanupMediaBox() {
@@ -287,13 +208,11 @@ function CleanupMediaBox() {
 
   ControlsMaid.CleanUp();
 
-  animationLastTimestamp = undefined;
   lastPageMouseMove = undefined;
-
-  visualsApplied = false;
-  mediaBoxHover = false;
-  pageHover = false;
-  controlsDragLock = false;
+  controlsPage?.classList.remove("FullscreenPointerActive");
+  controlsPage = null;
+  activeMediaBox?.classList.remove("ControlsDragging");
+  activeMediaBox = null;
 
   cancelViewAnimations(PageContainer);
   if (lyricsPresentationPendingExit && Fullscreen.CurrentView !== "lyrics") {
@@ -312,11 +231,9 @@ function CleanupFullscreenViewControls() {
 }
 
 function SetHost(host: FullscreenHost) {
+  hostGeneration++;
   Fullscreen.CurrentHost = host;
   cinemaViewOpen = host === "cinema";
-  if (host !== "closed" && Fullscreen.IsOpen) {
-    EnsureViewControls();
-  }
 }
 
 const applyViewClass = (page: HTMLElement, view: FullscreenView) => {
@@ -369,11 +286,8 @@ const getLyricsContextCarriers = (
       .map((element) => getLyricsLineCarrier(element))
       .filter((element): element is HTMLElement => element !== null)
   );
-  return [
-    ...page.querySelectorAll<HTMLElement>(
-      ".VirtualLyricsContainer .IcyLyricsLineCarrier:has(.line)"
-    ),
-  ].filter((carrier) => carrier.isConnected && !excluded.has(carrier));
+  return [...page.querySelectorAll<HTMLElement>(".VirtualLyricsContainer .IcyLyricsLineCarrier")]
+    .filter((carrier) => carrier.isConnected && carrier.firstElementChild && !excluded.has(carrier));
 };
 
 const appendFreshLyricsContextTargets = (
@@ -440,7 +354,9 @@ const getViewTransitionTargets = (
   ];
 };
 
-const cleanupLyricsFlipTargets = (page: HTMLElement | null | undefined) => {
+const cleanupLyricsFlipTargets = () => {
+  // The set includes every context carrier added during recentering, including
+  // detached rows. Avoid walking the whole lyric/word DOM after each switch.
   activeViewTransitionElements.forEach((element) => {
     element.classList.remove(
       "FullscreenViewFlipLine",
@@ -450,17 +366,6 @@ const cleanupLyricsFlipTargets = (page: HTMLElement | null | undefined) => {
     );
   });
   activeViewTransitionElements.clear();
-  page
-    ?.querySelectorAll<HTMLElement>(".FullscreenViewFlipLine, .FullscreenViewFlipVisual")
-    .forEach((line) => {
-      line.classList.remove("FullscreenViewFlipLine", "FullscreenViewFlipVisual");
-    });
-  page?.querySelectorAll<HTMLElement>(".FullscreenViewFlipCarrier").forEach((carrier) => {
-    carrier.classList.remove("FullscreenViewFlipCarrier");
-  });
-  page?.querySelectorAll<HTMLElement>(".FullscreenViewContextCarrier").forEach((carrier) => {
-    carrier.classList.remove("FullscreenViewContextCarrier");
-  });
 };
 
 function cancelViewAnimations(page: HTMLElement | null | undefined) {
@@ -469,7 +374,7 @@ function cancelViewAnimations(page: HTMLElement | null | undefined) {
   activeViewAnimations.clear();
   activeLyricsFlipElements.clear();
   page?.classList.remove("FullscreenViewTransitioning");
-  cleanupLyricsFlipTargets(page);
+  cleanupLyricsFlipTargets();
   // A cancelled lyrics->mixed FLIP has no completion callback to perform its
   // deferred virtual-list layout pass, so consume it synchronously here.
   flushDeferredLyricsPresentationRemeasure();
@@ -510,7 +415,7 @@ function SetView(view: FullscreenView, animate = true) {
   flushDeferredLyricsPresentationRemeasure();
   activeViewAnimations.forEach((animation) => animation.cancel());
   activeViewAnimations.clear();
-  cleanupLyricsFlipTargets(page);
+  cleanupLyricsFlipTargets();
   targets.forEach(({ element, animationElement, kind }) => {
     if (kind === "lyrics-leaf") {
       element.classList.add("FullscreenViewFlipLine");
@@ -529,7 +434,6 @@ function SetView(view: FullscreenView, animate = true) {
   if (view === "lyrics") {
     lyricsPresentationPendingExit = false;
     page.classList.remove("FullscreenViewTransitionFromLyrics");
-    PrepareFullscreenLyricsPresentation();
   } else if (previous === "lyrics" || lyricsPresentationPendingExit) {
     lyricsPresentationPendingExit = true;
     page.classList.add("FullscreenViewTransitionFromLyrics");
@@ -537,10 +441,8 @@ function SetView(view: FullscreenView, animate = true) {
 
   page.classList.toggle("FullscreenViewTransitioning", animate && previous !== view);
   applyViewClass(page, view);
-  // The first preparation above prevents a virtual-list flash. Refresh once
-  // after the class commit so Reveal's role-change fit reads final focus-view
-  // bounds rather than the mixed layout; its dataset guard makes this a no-op
-  // for ordinary lines.
+  // Stage synchronously before the browser paints, using the final view bounds
+  // so Reveal fits once and both FLIP endpoints use the same animator nodes.
   if (view === "lyrics") {
     PrepareFullscreenLyricsPresentation();
     if (animate && previous !== view) deferLyricsPresentationRemeasure();
@@ -593,6 +495,9 @@ function SetView(view: FullscreenView, animate = true) {
       {
         rect: target.element.getBoundingClientRect(),
         opacity: readTargetOpacity(target),
+        carrier: target.kind === "lyrics-leaf" && !reducedMotion
+          ? target.animationElement.getBoundingClientRect()
+          : undefined,
       },
     ])
   );
@@ -616,7 +521,7 @@ function SetView(view: FullscreenView, animate = true) {
     activeViewAnimations.forEach((animation) => animation.cancel());
     activeViewAnimations.clear();
     page.classList.remove("FullscreenViewTransitioning");
-    cleanupLyricsFlipTargets(page);
+    cleanupLyricsFlipTargets();
     activeLyricsFlipElements.clear();
     if (lyricsPresentationPendingExit && Fullscreen.CurrentView !== "lyrics") {
       // The focus stage was already restored with a deferred remeasure before
@@ -713,7 +618,7 @@ function SetView(view: FullscreenView, animate = true) {
       // which are !important. Animate its stable carrier instead. Setting the
       // carrier origin to the final line's top-left makes the ordinary FLIP
       // deltas exact even when the carrier fills the whole focus stage.
-      const carrierRect = animationElement.getBoundingClientRect();
+      const carrierRect = after.carrier!;
       const originX = after.rect.left - carrierRect.left;
       const originY = after.rect.top - carrierRect.top;
       const transformOrigin = `${originX}px ${originY}px`;
@@ -776,7 +681,7 @@ function ResetView(animate = false) {
 }
 
 function EnsureViewControls(page: HTMLElement | null = PageContainer) {
-  if (!page || !Fullscreen.IsOpen || IsPIP) return;
+  if (!page || !Fullscreen.IsOpen) return;
 
   const toolbar = ensureFullscreenViewToolbar(page);
   if (
@@ -795,7 +700,7 @@ function EnsureViewControls(page: HTMLElement | null = PageContainer) {
   ViewControlsPage = page;
   ViewControlsHandle = bindFullscreenViewNavigation(page, document, controller.signal, {
     getCurrentView: () => Fullscreen.CurrentView,
-    isActive: () => Fullscreen.IsOpen && !IsPIP && PageContainer === page,
+    isActive: () => Fullscreen.IsOpen && PageContainer === page,
     onStep: StepView,
   });
 }
@@ -806,195 +711,104 @@ $fullscreenRevealMode.listen((enabled) => {
 
 Global.Event.listen("page:destroy", CleanupFullscreenViewControls);
 
-function Open(skipDocumentFullscreen: boolean = false, moveElement: boolean = true) {
-  const IcyPage = PageContainer;
-  const Root = document.body as HTMLElement;
-  const mainElement = document.querySelector<HTMLElement>("#main");
+function Open(skipDocumentFullscreen: boolean = false) {
+  const page = PageContainer;
+  if (!page || Fullscreen.IsOpen || pendingFullscreenExit) return;
 
-  if (IcyPage) {
-    // Set state first
-    Fullscreen.IsOpen = true;
-    SetHost(skipDocumentFullscreen ? "cinema" : "document");
+  Fullscreen.IsOpen = true;
+  SetHost(skipDocumentFullscreen ? "cinema" : "document");
+  TransferElement(page, document.body);
+  const main = document.querySelector<HTMLElement>("#main");
+  if (main) main.style.display = "none";
+  page.classList.remove("frame_F_Exit");
+  page.classList.add("Fullscreen", "frame_F_Enter");
+  ResetView(false);
+  ResetLastLine();
 
-    // Handle DOM changes
-    if (moveElement) TransferElement(IcyPage, Root);
-    IcyPage.classList.remove("frame_F_Exit");
-    IcyPage.classList.add("Fullscreen", "frame_F_Enter");
+  // Kick off the page slide immediately. requestFullscreen can resolve late,
+  // including after a fast close, and must never rearm an old entry animation.
+  if (!skipDocumentFullscreen) void EnterIcyLyricsFullscreen();
+  void runFullscreenEntryAnimation(page);
 
-    // Hide the main element
-    if (mainElement && moveElement) {
-      mainElement.style.display = "none";
-    }
-
-    // Safely destroy tooltip if it exists
-    const nowBarToggle = Tooltips.NowBarToggle as any;
-    if (nowBarToggle && typeof nowBarToggle.destroy === "function") {
-      nowBarToggle.destroy();
-    }
-
-    const NowBarToggle = IcyPage.querySelector<HTMLElement>(".ViewControls #NowBarToggle");
-    if (NowBarToggle) {
-      NowBarToggle.remove();
-    }
-
-    CleanUpNowBarComponents();
-    CleanupMediaBox();
-    OpenNowBar(true);
-    ResetFullscreenLyricsPresentation();
-    ResetView(false);
-
-    // Handle fullscreen state
-    const handleFullscreen = async () => {
-      try {
-        if (!skipDocumentFullscreen) {
-          await EnterIcyLyricsFullscreen();
-        }
-        void runFullscreenEntryAnimation(IcyPage);
-        setTimeout(() => PageView.AppendViewControls(true), 50);
-      } catch (err: unknown) {
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        console.error(`Fullscreen error: ${errorMessage}`);
-      }
-    };
-
-    handleFullscreen();
-    ResetLastLine();
-
-    // Setup media box interactions
-    const MediaBox = IcyPage.querySelector<HTMLElement>(".ContentBox .NowBar .Header .MediaBox");
-    const MediaImageContainer = IcyPage.querySelector<HTMLElement>(
-      ".ContentBox .NowBar .Header .MediaBox .MediaImageContainer"
-    );
-
-    // Fullscreen navigation is page-owned and intentionally independent from
-    // transient NowBar/media interaction cleanup.
-    EnsureViewControls(IcyPage);
-
-    MediaBoxEventAbortController = new AbortController();
-    const signal = MediaBoxEventAbortController.signal;
-
-    if (MediaBox && MediaImageContainer) {
-      MediaBox.addEventListener("mouseenter", MediaBox_MouseIn, { signal });
-      MediaBox.addEventListener("mouseleave", MediaBox_MouseOut, { signal });
-      MediaBox.addEventListener("mousemove", MediaBox_MouseMove, { signal });
-
-      IcyPage.addEventListener("mouseenter", Page_MouseIn, { signal });
-      IcyPage.addEventListener("mousemove", Page_MouseMove, { signal });
-      IcyPage.addEventListener("mouseleave", Page_MouseOut, { signal });
-    }
-
-    Global.Event.evoke("fullscreen:open", null);
+  Compactify(page);
+  if ($forceCompactMode.get()) {
+    page.classList.add("ForcedCompactMode");
+    if (!IsCompactMode()) EnableCompactMode();
   }
-  setTimeout(() => {
-    if (IsPIP) return;
+  // OpenNowBar renders the page-level view controls synchronously. The same
+  // buttons used to be destroyed and rebuilt again 50 and 75 ms later.
+  OpenNowBar(true);
 
-    Compactify();
+  if ($currentLyricsData.get().startsWith("NO_LYRICS:") && !IsCompactMode()) {
+    page.querySelector(".ContentBox .LyricsContainer")?.classList.add("Hidden");
+    page.querySelector(".ContentBox")?.classList.add("LyricsHidden");
+  }
 
-    if ($forceCompactMode.get() && !IsCompactMode()) {
-      IcyPage?.classList.add("ForcedCompactMode");
-      EnableCompactMode();
-    }
-  }, 750);
+  activeMediaBox = page.querySelector<HTMLElement>(".ContentBox .NowBar .Header .MediaBox");
+  controlsPage = page;
+  MediaBoxEventAbortController = new AbortController();
+  const { signal } = MediaBoxEventAbortController;
+  page.addEventListener("mousemove", Page_MouseMove, { signal, passive: true });
+  page.addEventListener("mouseleave", Page_MouseOut, { signal });
 
-  setTimeout(() => {
-    PageView.AppendViewControls(true);
 
-    const NoLyrics = $currentLyricsData.get().includes("NO_LYRICS");
-    if (NoLyrics && !IsCompactMode()) {
-      IcyPage?.querySelector(".ContentBox .LyricsContainer")?.classList.add("Hidden");
-      IcyPage?.querySelector<HTMLElement>(".ContentBox")?.classList.add("LyricsHidden");
-    }
-  }, 75);
-
+  Global.Event.evoke("fullscreen:open", null);
   GetCurrentLyricsContainerInstance()?.Resize();
 }
 
-async function Close(isPip: boolean = false, preserveDocumentFullscreen = false) {
-  const IcyPage = PageContainer;
-  const mainElement = document.querySelector<HTMLElement>("#main");
+function Close({ preserveDocumentFullscreen = false } = {}): Promise<void> {
+  if (pendingFullscreenExit) return pendingFullscreenExit;
+  if (!PageContainer || !Fullscreen.IsOpen) return Promise.resolve();
+  pendingFullscreenExit = closePage(PageContainer, preserveDocumentFullscreen)
+    .finally(() => { pendingFullscreenExit = null; });
+  return pendingFullscreenExit;
+}
 
-  if (IcyPage) {
-    Fullscreen.IsOpen = false;
-    SetHost("closed");
-    cancelFullscreenEntryAnimation(IcyPage);
-
-    // Stop a rapid view switch before the page-level exit animation begins.
-    // Keep focus-stage elements mounted until the exit finishes so cancelling
-    // a lyrics-boundary FLIP cannot flash the full virtual list for one frame.
-    cancelViewAnimations(IcyPage);
-
-    if (isPip) {
+async function closePage(page: HTMLElement, preserveDocumentFullscreen: boolean) {
+  Fullscreen.IsOpen = false;
+  SetHost("closed");
+  cancelFullscreenEntryAnimation(page);
+  cancelViewAnimations(page);
+  CleanupFullscreenViewControls();
+  // Only the sliding surface is unavailable. Blocking pointer events on the
+  // entire document could leave Spotify inert if exitFullscreen rejected.
+  document.querySelector<HTMLElement>("#main")?.style.removeProperty("display");
+  page.inert = true;
+  page.classList.add("frame_F_Exit");
+  await waitForPageSlide(page);
+  try {
+    if (PageContainer !== page) return;
+    if (Fullscreen.CurrentView === "lyrics" || page.classList.contains("FullscreenLyricsPresenting")) {
       ResetFullscreenLyricsPresentation();
-      IcyPage.classList.remove("FullscreenViewTransitionFromLyrics");
-      lyricsPresentationPendingExit = false;
-      IcyPage.classList.remove("Fullscreen");
-      IcyPage.classList.remove(...FULLSCREEN_VIEW_ORDER.map((item) => `FullscreenView--${item}`));
-      delete IcyPage.dataset.fullscreenView;
-      Fullscreen.CurrentView = "mixed";
-
-      ResetLastLine();
-
-      if (!$isNowBarOpen.get()) {
-        CloseNowBar();
-      }
-
-      CleanupFullscreenViewControls();
-      CleanupMediaBox();
-      CleanUpNowBarComponents();
-
-      Global.Event.evoke("fullscreen:exit", null);
-    } else {
-      // Show the main element again
-      if (mainElement) {
-        mainElement.style.removeProperty("display");
-      }
-
-      // Apply exit animation and block all interaction for its duration
-      IcyPage.classList.add("frame_F_Exit");
-      document.body.style.pointerEvents = "none";
-
-      await new Promise((r) => setTimeout(r, 650));
-
-      ResetFullscreenLyricsPresentation();
-      IcyPage.classList.remove("FullscreenViewTransitionFromLyrics");
-      lyricsPresentationPendingExit = false;
-      TransferElement(IcyPage, GetPageRoot() as HTMLElement);
-      IcyPage.classList.remove("Fullscreen");
-      IcyPage.classList.remove(...FULLSCREEN_VIEW_ORDER.map((item) => `FullscreenView--${item}`));
-      delete IcyPage.dataset.fullscreenView;
-      Fullscreen.CurrentView = "mixed";
-
-      // Kick off fullscreen exit immediately (no need to wait for animation)
-      if (!preserveDocumentFullscreen) {
-        await ExitFullscreenElement();
-      }
-      setTimeout(() => PageView.AppendViewControls(true), 50);
-
-      const NoLyrics = $currentLyricsData.get().includes("NO_LYRICS");
-      if (NoLyrics) {
-        IcyPage?.querySelector(".ContentBox .LyricsContainer")?.classList.remove("Hidden");
-        IcyPage?.querySelector<HTMLElement>(".ContentBox")?.classList.remove("LyricsHidden");
-        DeregisterNowBarBtn();
-      }
-
-      document.body.style.removeProperty("pointer-events");
-      IcyPage.classList.remove("frame_F_Exit");
-
-      ResetLastLine();
-
-      if (!$isNowBarOpen.get()) {
-        CloseNowBar();
-      }
-
-      CleanupFullscreenViewControls();
-      CleanupMediaBox();
-      CleanUpNowBarComponents();
-
-      Global.Event.evoke("fullscreen:exit", null);
     }
+    lyricsPresentationPendingExit = false;
+    page.classList.remove("FullscreenViewTransitionFromLyrics", "Fullscreen");
+    page.classList.remove(...FULLSCREEN_VIEW_ORDER.map((item) => `FullscreenView--${item}`));
+    delete page.dataset.fullscreenView;
+    Fullscreen.CurrentView = "mixed";
+
+    const host = GetPageRoot();
+    if (host) TransferElement(page, host);
+    if (!preserveDocumentFullscreen) {
+      try {
+        await ExitFullscreenElement();
+      } catch (err) {
+        console.warn("Icy Lyrics: could not exit document fullscreen", err);
+      }
+    }
+    page.querySelector(".ContentBox .LyricsContainer")?.classList.remove("Hidden");
+    page.querySelector(".ContentBox")?.classList.remove("LyricsHidden");
+
+    ResetLastLine();
+    if (!$isNowBarOpen.get()) CloseNowBar();
+    else PageView.AppendViewControls(true);
+    // NowBar owns media cleanup on this synchronous event.
+    Global.Event.evoke("fullscreen:exit", null);
+    GetCurrentLyricsContainerInstance()?.Resize();
+  } finally {
+    page.inert = false;
+    page.classList.remove("frame_F_Exit");
   }
-  if (!isPip) setTimeout(Compactify, 1000);
-  GetCurrentLyricsContainerInstance()?.Resize();
 }
 
 function Toggle(skipDocumentFullscreen: boolean = false) {

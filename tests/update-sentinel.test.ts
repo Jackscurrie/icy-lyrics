@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isSpicyUpdateSentinel } from "../src/utils/Lyrics/updateSentinel.ts";
 
 describe("Spicy Lyrics update sentinel", () => {
@@ -18,5 +18,9 @@ describe("Spicy Lyrics update sentinel", () => {
   it("does not reject ordinary lyrics containing a partial marker", () => {
     expect(isSpicyUpdateSentinel({ Content: [{ Text: "Please update me" }] })).toBe(false);
     expect(isSpicyUpdateSentinel(null)).toBe(false);
+    expect(isSpicyUpdateSentinel(undefined)).toBe(false);
+    const toJSON = vi.fn();
+    expect(isSpicyUpdateSentinel({ Type: "Syllable", toJSON })).toBe(false);
+    expect(toJSON).not.toHaveBeenCalled();
   });
 });

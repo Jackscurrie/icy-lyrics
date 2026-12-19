@@ -1,5 +1,6 @@
 import type { AudioAnalysisData } from "../components/DynamicBG/BackgroundAnimationController";
 import { GetExpireStore } from "../modules/Store";
+import { SharedLookup } from "./SharedLookup.ts";
 
 interface CachedAudioAnalysis {
     analysis?: AudioAnalysisData;
@@ -40,23 +41,19 @@ function isAudioAnalysisData(data: unknown): data is AudioAnalysisData {
  * * @param uri The Spotify track URI (e.g., 'spotify:track:4uLU6hMCjMI75M1A2tKUQC')
  * @returns The parsed AudioAnalysisData, or null if the fetch fails
  */
-export async function getDynamicAudioAnalysis(uri: string): Promise<AudioAnalysisData | null> {
-    if (!uri) {
+export function getDynamicAudioAnalysis(uri: string, signal?: AbortSignal): Promise<AudioAnalysisData | null> {
+    if (!uri || !/^spotify:track:[a-zA-Z0-9]+$/u.test(uri)) return Promise.resolve(null);
+    return analysisRequests.run(uri, signal).catch((error) => {
+        if (!signal?.aborted) console.warn("Audio analysis unavailable", error);
         return null;
-    }
+    });
+}
 
-    // Local tracks aren't hosted by Spotify, so there's no audio analysis to
-    // load for them — skip the request entirely.
-    if (uri.startsWith("spotify:local:")) {
-        return null;
-    }
-
+// NPV, fullscreen and Creator can request the same large payload concurrently.
+const analysisRequests = new SharedLookup<AudioAnalysisData | null>(async (uri, signal) => {
     const trackId = uri.split(":")[2];
-    if (!trackId) {
-        return null;
-    }
-
-    const cached = await AudioAnalysisStore.GetItem(trackId);
+    const cached = await AudioAnalysisStore.GetItem(trackId).catch(() => undefined);
+    if (signal.aborted) return null;
     if (cached?.notFound) {
         return null;
     }
@@ -67,6 +64,9 @@ export async function getDynamicAudioAnalysis(uri: string): Promise<AudioAnalysi
     const url = `https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${trackId}?format=json`;
     try {
         const data = await Spicetify.CosmosAsync.get(url) as unknown;
+        // Cosmos does not accept AbortSignal. Drop obsolete responses before
+        // serializing or caching them when all consumers have moved on.
+        if (signal.aborted) return null;
         if (!isAudioAnalysisData(data)) {
             throw new Error("Payload is missing required audio analysis arrays (sections/beats).");
         }
@@ -77,6 +77,7 @@ export async function getDynamicAudioAnalysis(uri: string): Promise<AudioAnalysi
 
         return data;
     } catch (error: unknown) {
+        if (signal.aborted) return null;
         const httpStatus = getCosmosErrorStatus(error);
         const message = error && typeof error === "object" && "message" in error
             ? String((error as { message?: unknown }).message)
@@ -92,4 +93,4 @@ export async function getDynamicAudioAnalysis(uri: string): Promise<AudioAnalysi
         }
         return null;
     }
-}
+});

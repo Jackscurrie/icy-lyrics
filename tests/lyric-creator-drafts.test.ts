@@ -25,8 +25,10 @@ describe.sequential("Lyric Creator draft persistence", () => {
     const { createEmptyProject } =
       await import("../src/components/ReactComponents/LyricCreator/model.ts");
     const {
+      countCreatorDrafts,
       getCreatorDraft,
       listCreatorDrafts,
+      listCreatorDraftSummaries,
       loadCreatorDraft,
       projectFromDraft,
       removeCreatorDraft,
@@ -46,6 +48,10 @@ describe.sequential("Lyric Creator draft persistence", () => {
       project: { uri: project.uri },
     });
     expect((await listCreatorDrafts()).map((draft) => draft.id)).toContain(saved.id);
+    expect(await countCreatorDrafts()).toBe(1);
+    const summaries = await listCreatorDraftSummaries();
+    expect(summaries).toMatchObject([{ id: saved.id, song: { uri: project.uri, name: "Persistent draft" } }]);
+    expect(summaries[0].project).toBeUndefined();
 
     const reopened = await openDB(DB_NAME, ICY_LYRICS_DB_VERSION);
     expect(await reopened.get(ObjectStores.CreatorDrafts, saved.id)).toMatchObject({
@@ -56,6 +62,7 @@ describe.sequential("Lyric Creator draft persistence", () => {
     reopened.close();
 
     await removeCreatorDraft(saved.id);
+    expect(await countCreatorDrafts()).toBe(0);
     expect(await getCreatorDraft(saved.id)).toBeNull();
   });
 
@@ -160,7 +167,7 @@ describe.sequential("Lyric Creator draft persistence", () => {
     const second = await saveCreatorDraft(project);
     const differentProject = createEmptyProject("spotify:track:eeeeeeeeeeeeeeeeeeeeee");
     const other = await saveCreatorDraft(differentProject);
-    await persistCreatorDraftArtwork(project.uri, "spotify:image:0123abcdef");
+    await persistCreatorDraftArtwork(project.uri, "spotify:image:0123abcdef", [first.id, second.id, other.id, "deleted"]);
     expect(await getCreatorDraft(first.id)).toMatchObject({ updatedAt: first.updatedAt, project: first.project, song: { uri: project.uri, coverUrl: "https://i.scdn.co/image/0123abcdef" } });
     expect(await getCreatorDraft(second.id)).toMatchObject({ updatedAt: second.updatedAt, project: second.project, song: { coverUrl: "https://i.scdn.co/image/0123abcdef" } });
     expect((await getCreatorDraft(other.id))?.song).toBeUndefined();

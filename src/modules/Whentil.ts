@@ -9,8 +9,7 @@ function Until<T>(
     maxRepeats: number = Infinity
 ): CancelableTask {
     let isCancelled = false;
-    // deno-lint-ignore no-unused-vars
-    let hasReset = false;
+    let timeout: ReturnType<typeof setTimeout>;
     let executedCount = 0;
 
     const resolveStatement = (): T => (typeof statement === 'function' ? (statement as () => T)() : statement);
@@ -22,20 +21,20 @@ function Until<T>(
         if (!conditionMet) {
             callback();
             executedCount++;
-            setTimeout(runner, 0);
+            timeout = setTimeout(runner, 16);
         }
     };
 
-    setTimeout(runner, 0);
+    timeout = setTimeout(runner, 0);
 
     return {
         Cancel() {
+            clearTimeout(timeout);
             isCancelled = true;
         },
         Reset() {
             if (executedCount >= maxRepeats || isCancelled) {
                 isCancelled = false;
-                hasReset = true;
                 executedCount = 0;
                 runner();
             }
@@ -49,40 +48,42 @@ function When<T>(
     repeater: number = 1
 ): CancelableTask {
     let isCancelled = false;
-    // deno-lint-ignore no-unused-vars
-    let hasReset = false;
+    let timeout: ReturnType<typeof setTimeout>;
     let executionsRemaining = repeater;
 
     const resolveStatement = (): T => (typeof statement === 'function' ? (statement as () => T)() : statement);
 
+    let delay = 16;
     const runner = () => {
         if (isCancelled || executionsRemaining <= 0) return;
-
+        let value: T | undefined;
         try {
-            const conditionMet = resolveStatement();
-            if (conditionMet) {
-                callback(resolveStatement());
-                executionsRemaining--;
-                if (executionsRemaining > 0) setTimeout(runner, 0);
-            } else {
-                setTimeout(runner, 0);
-            }
-        // deno-lint-ignore no-unused-vars
-        } catch (error) {
-            setTimeout(runner, 0);
+            value = resolveStatement();
+        } catch {
+            // Spotify may still be injecting the API that the predicate reads.
         }
+        if (!value) {
+            timeout = setTimeout(runner, delay);
+            delay = Math.min(delay * 2, 1000);
+            return;
+        }
+        delay = 16;
+        executionsRemaining--;
+        callback(value);
+        if (!isCancelled && executionsRemaining > 0) timeout = setTimeout(runner, delay);
     };
 
-    setTimeout(runner, 0);
+    timeout = setTimeout(runner, 0);
 
     return {
         Cancel() {
+            clearTimeout(timeout);
             isCancelled = true;
         },
         Reset() {
             if (executionsRemaining <= 0 || isCancelled) {
                 isCancelled = false;
-                hasReset = true;
+                delay = 16;
                 executionsRemaining = repeater;
                 runner();
             }

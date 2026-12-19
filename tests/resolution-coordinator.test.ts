@@ -6,6 +6,20 @@ import {
 } from "../src/utils/Lyrics/ResolutionCoordinator.ts";
 
 describe("exact-URI lyric resolution coordinator", () => {
+  it("never remembers older results after invalidation or replacement", async () => {
+    const coordinator = new ResolutionCoordinator<string>(() => true);
+    for (const invalidate of [true, false]) {
+      let finishOld!: (value: string) => void;
+      const old = coordinator.run("a", "ensure", () => new Promise(resolve => { finishOld = resolve; }));
+      if (invalidate) coordinator.invalidateInFlight();
+      await coordinator.run("a", invalidate ? "ensure" : "refresh", async () => "new");
+      finishOld("old");
+      await old;
+      expect(coordinator.getSettled("a")).toBe("new");
+      coordinator.forgetAll();
+      expect(coordinator.getSettled("a")).toBeUndefined();
+    }
+  });
   it("coalesces concurrent automatic calls for one song", async () => {
     let finish!: (value: string) => void;
     const work = vi.fn(

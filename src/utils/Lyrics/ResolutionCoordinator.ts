@@ -45,6 +45,10 @@ export class ResolutionCoordinator<T> {
     this.settled.delete(uri);
   }
 
+  forgetAll(): void {
+    this.settled.clear();
+  }
+
   invalidateInFlight(): void {
     // Generation/URI guards make the old promises harmless. Clearing their
     // registrations ensures returning to a URI starts a fresh current request.
@@ -66,7 +70,10 @@ export class ResolutionCoordinator<T> {
     let request!: Promise<T>;
     request = work()
       .then((value) => {
-        if (this.shouldSettle(value)) this.remember(uri, value);
+        // Superseded work may still resolve even after its signal is aborted.
+        if (this.inFlight.get(uri)?.promise === request && this.shouldSettle(value)) {
+          this.remember(uri, value);
+        }
         return value;
       })
       .finally(() => {

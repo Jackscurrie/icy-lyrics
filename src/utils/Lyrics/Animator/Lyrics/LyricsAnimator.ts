@@ -12,7 +12,8 @@ import {
   preHiddenDotLineMs,
 } from "../../lyrics.ts";
 import { BlurMultiplier, getLyricsAnimationPosition } from "../Shared.ts";
-import { setOnNewElementMounted } from "../../LyricsVirtualizer.ts";
+import { lyricsVirtualizer, setOnNewElementMounted } from "../../LyricsVirtualizer.ts";
+import { setFrameClass } from "../../../DOM/FrameWrites.ts";
 import { Spring } from "../../../../modules/Spring.ts";
 /* import { CurveInterpolator } from "curve-interpolator"; */
 
@@ -282,20 +283,9 @@ function setStyleIfChanged(el: HTMLElement, prop: string, value: string, epsilon
     _styleCache.set(el, map);
   }
   const prev = map.get(prop);
+  if (prev === value) return;
   if (prev !== undefined) {
-    // Try numeric comparison when possible
-    const parseNum = (v: string) => {
-      // Extract numeric portion (supports "12px", "45%", "1.2")
-      const n = parseFloat(v);
-      return Number.isNaN(n) ? null : n;
-    };
-    const a = parseNum(prev);
-    const b = parseNum(value);
-    if (a !== null && b !== null) {
-      if (Math.abs(a - b) <= epsilon) return; // Skip tiny changes
-    } else {
-      if (prev === value) return; // Exact match for non-numeric values
-    }
+    if (epsilon > 0 && Math.abs(parseFloat(prev) - parseFloat(value)) <= epsilon) return;
   }
   queueStyle(el, prop, value);
   map.set(prop, value);
@@ -529,8 +519,6 @@ function getProgressPercentage(currentTime: number, startTime: number, endTime: 
   return (currentTime - startTime) / (endTime - startTime);
 }
 
-let lastAnimateFrameTime = 0;
-
 export function Animate(position: number): void {
   const ProcessedPosition = getLyricsAnimationPosition(position, $simpleLyricsMode.get());
 
@@ -538,173 +526,59 @@ export function Animate(position: number): void {
 
   const deltaTime = (now - lastFrameTime) / 1000;
   lastFrameTime = now;
-  lastAnimateFrameTime = now;
 
   const CurrentLyricsType = $currentLyricsType.get();
 
-  if (!CurrentLyricsType || CurrentLyricsType === "None") return;
-
-  // Define proper types for the arrays and indices
-  const applyBlur = (
-    arr: Array<{ HTMLElement: HTMLElement; StartTime: number; EndTime: number }>,
-    activeIndex: number,
-    blurMultiplierValue: number
-  ): void => {
-    if (!arr[activeIndex]) return;
-
-    // Promote line elements for filter changes
-    promoteToGPUWithFilter(arr[activeIndex].HTMLElement);
-
-    const max = BlurMultiplier * 5 + BlurMultiplier * 0.465;
-
-    for (let i = 0; i < arr.length; i++) {
-      const el = arr[i].HTMLElement;
-      // The virtualizer only mounts a small window of elements at a time.
-      // Skip elements that are not in the DOM — writing styles to detached
-      // elements is wasteful: it populates _styleQueue with hundreds of entries
-      // that flushStyleBatch() then has to flush (style.setProperty on each),
-      // creating a large burst of DOM work every time the active line changes.
-      // When an off-screen element is later mounted, the next active-line change
-      // will call applyBlur again and catch it with the correct values.
-      if (!el.isConnected) continue;
-      const state = getElementState(ProcessedPosition, arr[i].StartTime, arr[i].EndTime);
-      const distance = Math.abs(i - activeIndex);
-      const blurAmount = distance === 0 ? 0 : Math.min(blurMultiplierValue * distance, max);
-
-      // Active elements and the active line get zero blur
-      const value = state === "Active" || distance === 0 ? "0px" : `${blurAmount}px`;
-
-      // Cache + batch style writes to avoid thrash
-      setStyleIfChanged(el, "--BlurAmount", value, 0.25);
-
-      // Hint filter changes to the compositor
-      promoteToGPUWithFilter(el);
+  if (CurrentLyricsType !== "Syllable" && CurrentLyricsType !== "Line") return;
+  const mounted = lyricsVirtualizer.getMountedOrder();
+  const rows = LyricsObject.Types[CurrentLyricsType].Lines;
+  const count = mounted?.length ?? rows.length;
+  // Overlapping vocals share a blur pass, with the last active row as the
+  // anchor just as before. Reconcile state only on rows currently mounted.
+  let activeIndex = -1;
+  let activeChanged = false;
+  for (let n = 0; n < count; n++) {
+    const index = mounted ? mounted[n] : n;
+    const line = rows[index];
+    if (!line?.HTMLElement.isConnected) continue;
+    const el = line.HTMLElement;
+    const state = getElementState(ProcessedPosition, line.StartTime, line.EndTime);
+    if (state === "Active") activeIndex = index;
+    if (!el.classList.contains(state)) {
+      activeChanged = true;
+      setFrameClass(el, "Active", state === "Active");
+      setFrameClass(el, "Sung", state === "Sung");
+      setFrameClass(el, "NotSung", state === "NotSung");
     }
-  };
-
-  /* const applyDistance = (arr: Array<{HTMLElement: HTMLElement; StartTime: number; EndTime: number}>,
-                     activeIndex: number): void => {
-      if (!arr[activeIndex]) return;
-
-      arr[activeIndex].HTMLElement.style.setProperty("--active-line-distance", "0");
-
-      for (let i = activeIndex + 1; i < arr.length; i++) {
-          if (getElementState(ProcessedPosition, arr[i].StartTime, arr[i].EndTime) === "Active") {
-            arr[i].HTMLElement.style.setProperty("--active-line-distance", "0");
-          } else {
-            const maxDist = arr.length - 1 - activeIndex;
-            const dist = i - activeIndex;
-            const newDist = maxDist - dist + 1;
-            arr[i].HTMLElement.style.setProperty("--active-line-distance", `${newDist}`);
-          }
-      }
-
-      for (let i = activeIndex - 1; i >= 0; i--) {
-          if (getElementState(ProcessedPosition, arr[i].StartTime, arr[i].EndTime) === "Active") {
-            arr[i].HTMLElement.style.setProperty("--active-line-distance", "0");
-          } else {
-            const maxDist = activeIndex;
-            const dist = activeIndex - i;
-            const newDist = maxDist - dist + 1;
-            arr[i].HTMLElement.style.setProperty("--active-line-distance", `${newDist}`);
-          }
-      }
-  }; */
-
-  /* const applyScale = (arr: Array<{HTMLElement: HTMLElement; StartTime: number; EndTime: number}>,
-                     activeIndex: number): void => {
-      if (!arr[activeIndex]) return;
-
-      arr[activeIndex].HTMLElement.style.setProperty("--scale-amount", "0");
-
-      const baseScale = 0.95;
-      const falloff = 0.018;
-
-      for (let i = activeIndex + 1; i < arr.length; i++) {
-          const distance = i - activeIndex;
-          const amount = Math.max(0, baseScale - (falloff * distance));
-          if (getElementState(ProcessedPosition, arr[i].StartTime, arr[i].EndTime) === "Active") {
-              arr[i].HTMLElement.style.setProperty("--scale-amount", "0");
-          } else {
-              arr[i].HTMLElement.style.setProperty("--scale-amount", `${amount}`);
-          }
-      }
-
-      for (let i = activeIndex - 1; i >= 0; i--) {
-          const distance = activeIndex - i;
-          const amount = Math.max(0, baseScale - (falloff * distance));
-          if (getElementState(ProcessedPosition, arr[i].StartTime, arr[i].EndTime) === "Active") {
-            arr[i].HTMLElement.style.setProperty("--scale-amount", `0`);
-          } else {
-            arr[i].HTMLElement.style.setProperty("--scale-amount", `${amount}`);
-          }
-      }
-  }; */
-
-  // These utility functions are not used but kept for future reference
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const _calculateOpacity = (percentage: number): number => {
-    if (percentage <= 0.65) {
-      return percentage * 100;
-    } else {
-      return (1 - percentage) * 100;
+    if (line.DotLine) {
+      setFrameClass(el, "pre-hidden", state === "NotSung" ||
+        (state === "Active" && ProcessedPosition > line.EndTime - preHiddenDotLineMs));
     }
-  };
+  }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const _calculateLineGlowOpacity = (percentage: number): number => {
-    if (percentage <= 0.5) {
-      return percentage * 200;
-    } else if (percentage <= 0.8 && percentage > 0.5) {
-      return 100;
-    } else {
-      return (1 - (percentage - 0.8) / 0.2) * 100;
+  if (activeIndex >= 0 && (activeChanged || Blurring_LastLine !== activeIndex)) {
+    Blurring_LastLine = activeIndex;
+    const max = BlurMultiplier * 5.465;
+    for (let n = 0; n < count; n++) {
+      const index = mounted ? mounted[n] : n;
+      const element = rows[index]?.HTMLElement;
+      if (!element?.isConnected) continue;
+      const amount = element.classList.contains("Active")
+        ? 0 : Math.min(BlurMultiplier * Math.abs(index - activeIndex), max);
+      setStyleIfChanged(element, "--BlurAmount", `${amount}px`, 0.25);
+      promoteToGPUWithFilter(element);
     }
-  };
+  }
 
   if (CurrentLyricsType === "Syllable") {
     const arr = LyricsObject.Types.Syllable.Lines;
-
-    for (let index = 0; index < arr.length; index++) {
+    for (let n = 0; n < count; n++) {
+      const index = mounted ? mounted[n] : n;
       const line = arr[index];
-      if (!line.HTMLElement.isConnected) continue;
+      if (!line?.HTMLElement.isConnected) continue;
       const lineState = getElementState(ProcessedPosition, line.StartTime, line.EndTime);
 
       if (lineState === "Active") {
-        if (Blurring_LastLine !== index) {
-          applyBlur(arr, index, BlurMultiplier);
-          //applyScale(arr, index);
-          Blurring_LastLine = index;
-        }
-
-        if (!line.HTMLElement.classList.contains("Active")) {
-          line.HTMLElement.classList.add("Active");
-        }
-
-        if (line.HTMLElement.classList.contains("NotSung")) {
-          line.HTMLElement.classList.remove("NotSung");
-        }
-
-        if (line.HTMLElement.classList.contains("Sung")) {
-          line.HTMLElement.classList.remove("Sung");
-        }
-
-        if (line.DotLine) {
-          if (ProcessedPosition > line.EndTime - preHiddenDotLineMs) {
-            if (!line.HTMLElement.classList.contains("pre-hidden")) {
-              line.HTMLElement.classList.add("pre-hidden");
-            }
-          } else {
-            if (line.HTMLElement.classList.contains("pre-hidden")) {
-              line.HTMLElement.classList.remove("pre-hidden");
-            }
-          }
-        }
-
-        /* if (line.HTMLElement.classList.contains("FeelSung")) {
-                  line.HTMLElement.classList.remove("FeelSung");
-              } */
-
         // Check if Syllables exists and has Lead property
         if (!line.Syllables?.Lead) {
           console.warn("Line has no Syllables.Lead array");
@@ -793,7 +667,7 @@ export function Animate(position: number): void {
                           () => {
                             nextWord.HTMLElement.style.animation = getPreSLMAnimation(250);
                           },
-                          Number(totalDuration * 0.845 - 130) ?? totalDuration
+                          Math.max(0, totalDuration * 0.845 - 130)
                         );
                       }
                     }
@@ -824,7 +698,7 @@ export function Animate(position: number): void {
                           () => {
                             nextWord.HTMLElement.style.animation = getPreSLMAnimation(125);
                           },
-                          Number(totalDuration * 0.6 - 22) ?? totalDuration
+                          Math.max(0, totalDuration * 0.6 - 22)
                         );
                       }
                     }
@@ -879,48 +753,6 @@ export function Animate(position: number): void {
               );
             }
           } else if (isDot && !isLetterGroup) {
-            // DotGroup
-            // (still undone)
-            /* {
-
-                        // const dotGroupPercentage = getProgressPercentage(ProcessedPosition, dotGroup.StartTime, dotGroup.EndTime);
-
-                        const relativeTime = ((ProcessedPosition / 1000) - dotGroup.StartTime)
-		                    const timeScale = Clamp((relativeTime / dotGroup.TotalTime), 0, 1)
-
-                        let yOffset: number;
-                        if (dotGroupState === 'Sung') {
-                          yOffset = DotGroupYOffsetSpline.getPointAt(1)[1]
-                        } else {
-                          yOffset = DotGroupYOffsetSpline.getPointAt(timeScale)[1]
-                        }
-
-                        // Find our scale/opacity points
-                        const scaleIntersections = ((line as any).MainScaleSpline.getIntersects(timeScale) as number[][])
-                        const opacityIntersections = ((line as any).MainOpacitySpline.getIntersects(timeScale) as number[][])
-                        const scale = (
-                          (scaleIntersections.length === 0) ? 1
-                          : scaleIntersections[scaleIntersections.length - 1][1]
-                        );
-
-                        const opacity = (
-                          (opacityIntersections.length === 0) ? 1
-                          : opacityIntersections[opacityIntersections.length - 1][1]
-                        ) as any;
-
-                        (line.AnimatorStore as any).Scale.SetGoal(scale);
-                        (line.AnimatorStore as any).YOffset.SetGoal(yOffset);
-                        (line.AnimatorStore as any).Opacity.SetGoal(opacity);
-
-                        const currentScale = (line.AnimatorStore as any).Scale.Step(deltaTime);
-                        const currentYOffset = (line.AnimatorStore as any).YOffset.Step(deltaTime);
-                        const currentOpacity = (line.AnimatorStore as any).Opacity.Step(deltaTime);
-
-                        dotGroup.HTMLElement.style.transform = `translateY(calc(var(--DefaultLyricsSize) * ${currentYOffset}))`;
-                        dotGroup.HTMLElement.style.scale = currentScale.toString();
-                        dotGroup.HTMLElement.style.opacity = currentOpacity.toString();
-                      } */
-
             // Refactored Dot Animation using Springs
             if (!word.AnimatorStore) {
               word.AnimatorStore = createDotSprings();
@@ -985,6 +817,28 @@ export function Animate(position: number): void {
 
           if (isLetterGroup && word.Letters) {
             if (wordState === "Active") {
+              // The active letter and its spring targets are shared by the
+              // whole word. Searching again for every glyph was quadratic.
+              const activeLetterIndex = word.Letters.findIndex(
+                letter => getElementState(ProcessedPosition, letter.StartTime, letter.EndTime) === "Active"
+              );
+              const activeLetter = word.Letters[activeLetterIndex];
+              const activeLetterPercentage = activeLetter
+                ? getProgressPercentage(ProcessedPosition, activeLetter.StartTime, activeLetter.EndTime)
+                : 0;
+              const simple = $simpleLyricsMode.get();
+              const progress = simple ? percentage : activeLetterPercentage;
+              const config = SimpleLyricsMode_LetterEffectsStrengthConfig;
+              const strength = simple
+                ? word.TotalTime > config.LongerThan ? config.Longer : config.Shorter
+                : null;
+              const baseScale = LetterScaleSpline.at(progress) * (strength?.Scale ?? 1);
+              const baseYOffset = LetterYOffsetSpline.at(progress) * (strength?.YOffset ?? 1);
+              const baseGlow = GlowSpline.at(progress) * (strength?.Glow ?? 1);
+              const restingScale = LetterScaleSpline.at(0);
+              const restingYOffset = LetterYOffsetSpline.at(0);
+              const restingGlow = GlowSpline.at(0);
+
               for (let k = 0; k < word.Letters.length; k++) {
                 const letter = word.Letters[k];
 
@@ -1002,77 +856,12 @@ export function Animate(position: number): void {
                   targetGlow: number,
                   targetGradient: number;
 
-                // Find active letter info (needed only for Active state calculation)
-                let activeLetterIndex = -1;
-                let activeLetterPercentage = 0;
-                if (wordState === "Active" && word.Letters) {
-                  for (let i = 0; i < word.Letters.length; i++) {
-                    if (
-                      getElementState(
-                        ProcessedPosition,
-                        word.Letters[i].StartTime,
-                        word.Letters[i].EndTime
-                      ) === "Active"
-                    ) {
-                      activeLetterIndex = i;
-                      activeLetterPercentage = getProgressPercentage(
-                        ProcessedPosition,
-                        word.Letters[i].StartTime,
-                        word.Letters[i].EndTime
-                      );
-                      break;
-                    }
-                  }
-                }
+                targetScale = restingScale;
+                targetYOffset = restingYOffset;
+                targetGlow = restingGlow;
+                const letterState = getElementState(ProcessedPosition, letter.StartTime, letter.EndTime);
 
-                // Determine initial targets based on word state
-                // wordState is Active - Default to resting, then apply proximity-based animation
-                targetScale = LetterScaleSpline.at(0); // Default active state target is resting
-                targetYOffset = LetterYOffsetSpline.at(0);
-                targetGlow = GlowSpline.at(0);
-
-                // --- Handle individual letter states ---
-                const letterState = getElementState(
-                  ProcessedPosition,
-                  letter.StartTime,
-                  letter.EndTime
-                );
-
-                // Apply proximity-based animation if an active letter is found
                 if (activeLetterIndex !== -1) {
-                  // Get the base animation values for the active letter
-                  const percentageCount = $simpleLyricsMode.get()
-                    ? getProgressPercentage(ProcessedPosition, word.StartTime, word.EndTime)
-                    : activeLetterPercentage;
-
-                  const config = SimpleLyricsMode_LetterEffectsStrengthConfig;
-                  const baseScale =
-                    LetterScaleSpline.at(percentageCount) *
-                    ($simpleLyricsMode.get()
-                      ? word.TotalTime > config.LongerThan
-                        ? config.Longer.Scale
-                        : config.Shorter.Scale
-                      : 1);
-                  const baseYOffset =
-                    LetterYOffsetSpline.at(percentageCount) *
-                    ($simpleLyricsMode.get()
-                      ? word.TotalTime > config.LongerThan
-                        ? config.Longer.YOffset
-                        : config.Shorter.YOffset
-                      : 1);
-                  const baseGlow =
-                    GlowSpline.at(percentageCount) *
-                    ($simpleLyricsMode.get()
-                      ? word.TotalTime > config.LongerThan
-                        ? config.Longer.Glow
-                        : config.Shorter.Glow
-                      : 1);
-
-                  // Get the resting values
-                  const restingScale = LetterScaleSpline.at(0);
-                  const restingYOffset = LetterYOffsetSpline.at(0);
-                  const restingGlow = GlowSpline.at(0);
-
                   // Calculate distance from active letter and apply smooth falloff
                   const distance = Math.abs(k - activeLetterIndex);
 
@@ -1088,44 +877,16 @@ export function Animate(position: number): void {
                   targetGlow = restingGlow + (baseGlow - restingGlow) * glowFalloff;
                 } // else - if no active letter, targets remain at resting state set above
 
-                // Only override values for NotSung letters or for letters in a non-Active word
-                if (letterState === "NotSung" && !$simpleLyricsMode.get()) {
-                  // NotSung letters always use resting values
-                  targetScale = LetterScaleSpline.at(0);
-                  targetYOffset = LetterYOffsetSpline.at(0);
-                  targetGlow = GlowSpline.at(0);
+                if (letterState === "NotSung" && !simple) {
+                  targetScale = restingScale;
+                  targetYOffset = restingYOffset;
+                  targetGlow = restingGlow;
                 } else if (letterState === "Sung" && activeLetterIndex === -1) {
-                  // Only apply SungLetterGlow to letters in words that don't have an active letter
-                  // This preserves our proximity-based animation for active words
                   targetGlow = GlowSpline.at(SungLetterGlow);
                 }
 
-                // --- Determine Gradient based on individual letter state ---
-                if (letterState === "NotSung") {
-                  if ($simpleLyricsMode.get()) {
-                    targetGradient = -50;
-                  } else {
-                    targetGradient = -20;
-                  }
-                } else if (letterState === "Sung") {
-                  targetGradient = 100;
-                } else {
-                  // Active
-                  // Only the *actual* active letter gets the animated gradient
-                  targetGradient =
-                    k === activeLetterIndex ? -20 + 120 * easeSinOut(activeLetterPercentage) : -20;
-                  if ($simpleLyricsMode.get()) {
-                    targetGradient =
-                      k === activeLetterIndex
-                        ? -50 + 120 * easeSinOut(activeLetterPercentage)
-                        : -50;
-                  } else {
-                    targetGradient =
-                      k === activeLetterIndex
-                        ? -20 + 120 * easeSinOut(activeLetterPercentage)
-                        : -20;
-                  }
-                }
+                targetGradient = letterState === "Sung" ? 100 : simple ? -50 : -20;
+                if (k === activeLetterIndex) targetGradient += 120 * easeSinOut(activeLetterPercentage);
 
                 // Set spring goals (smooth animation)
                 letter.AnimatorStore.Scale.SetGoal(targetScale);
@@ -1285,104 +1046,7 @@ export function Animate(position: number): void {
             }
           }
         }
-      } else if (lineState === "NotSung") {
-        line.HTMLElement.classList.add("NotSung");
-        line.HTMLElement.classList.remove("Sung");
-        if (line.HTMLElement.classList.contains("Active")) {
-          line.HTMLElement.classList.remove("Active");
-        }
-        if (line.DotLine && !line.HTMLElement.classList.contains("pre-hidden")) {
-          line.HTMLElement.classList.add("pre-hidden");
-        }
-        /* const words = line.Syllables.Lead;
-              for (const word of words) {
-                  if (word.AnimatorStore && !word.Dot) {
-                       word.AnimatorStore.Scale.SetGoal(ScaleSpline.at(0));
-                       word.AnimatorStore.YOffset.SetGoal(YOffsetSpline.at(0));
-                       word.AnimatorStore.Glow.SetGoal(GlowSpline.at(0));
-                        const currentScale = word.AnimatorStore.Scale.Step(deltaTime);
-                        const currentYOffset = word.AnimatorStore.YOffset.Step(deltaTime);
-                        const currentGlow = word.AnimatorStore.Glow.Step(deltaTime);
-                        word.HTMLElement.style.transform = `translateY(calc(var(--DefaultLyricsSize) * ${currentYOffset}))`;
-                        word.HTMLElement.style.scale = `${currentScale}`;
-                        if (!word.LetterGroup) {
-                          word.HTMLElement.style.setProperty("--gradient-position", `-20%`);
-                          word.HTMLElement.style.setProperty("--text-shadow-blur-radius", `${4 + (2 * currentGlow * 1)}px`);
-                          word.HTMLElement.style.setProperty("--text-shadow-opacity", `${Math.min(currentGlow * 35, 100)}%`);
-                        }
-                  } else if (word.AnimatorStore && word.Dot && !word.LetterGroup) { // Handle dot reset
-                      word.AnimatorStore.Scale.SetGoal(DotScaleSpline.at(0));
-                      word.AnimatorStore.YOffset.SetGoal(DotYOffsetSpline.at(0));
-                      word.AnimatorStore.Glow.SetGoal(DotGlowSpline.at(0));
-                      word.AnimatorStore.Opacity.SetGoal(DotOpacitySpline.at(0));
-
-                      const currentScale = word.AnimatorStore.Scale.Step(deltaTime);
-                      const currentYOffset = word.AnimatorStore.YOffset.Step(deltaTime);
-                      const currentGlow = word.AnimatorStore.Glow.Step(deltaTime);
-                      const currentOpacity = word.AnimatorStore.Opacity.Step(deltaTime);
-
-                      word.HTMLElement.style.transform = `translateY(calc(var(--DefaultLyricsSize) * ${currentYOffset}))`;
-                      word.HTMLElement.style.scale = `${currentScale}`;
-                      word.HTMLElement.style.opacity = `${currentOpacity}`;
-                      word.HTMLElement.style.setProperty("--text-shadow-blur-radius", `${4 + (6 * currentGlow)}px`);
-                      word.HTMLElement.style.setProperty("--text-shadow-opacity", `${currentGlow * 90}%`);
-                  } else if (word.LetterGroup) {
-                     for (let k = 0; k < word.Letters.length; k++) {
-                      const letter = word.Letters[k];
-
-                      if (!letter.AnimatorStore) {
-                        letter.AnimatorStore = createLetterSprings();
-                        letter.AnimatorStore.Scale.SetGoal(ScaleSpline.at(0), true);
-                        letter.AnimatorStore.YOffset.SetGoal(YOffsetSpline.at(0), true);
-                        letter.AnimatorStore.Glow.SetGoal(GlowSpline.at(0), true);
-                      }
-
-                      letter.AnimatorStore.Scale.SetGoal(ScaleSpline.at(0));
-                      letter.AnimatorStore.YOffset.SetGoal(YOffsetSpline.at(0));
-                      letter.AnimatorStore.Glow.SetGoal(GlowSpline.at(0));
-
-                      const currentScale = letter.AnimatorStore.Scale.Step(deltaTime);
-                      const currentYOffset = letter.AnimatorStore.YOffset.Step(deltaTime);
-                      const currentGlow = letter.AnimatorStore.Glow.Step(deltaTime);
-
-                      letter.HTMLElement.style.setProperty("--gradient-position", `-20%`);
-                      letter.HTMLElement.style.transform = `translateY(calc(var(--DefaultLyricsSize) * ${currentYOffset * 2}))`;
-                      letter.HTMLElement.style.scale = `${currentScale}`;
-                      letter.HTMLElement.style.setProperty("--text-shadow-blur-radius", `${4 + (8 * currentGlow)}px`);
-                      letter.HTMLElement.style.setProperty("--text-shadow-opacity", `${currentGlow * LetterGlowMultiplier_Opacity}%`);
-                    }
-                  }
-              } */
       } else if (lineState === "Sung") {
-        line.HTMLElement.classList.add("Sung");
-        line.HTMLElement.classList.remove("Active", "NotSung");
-        if (line.DotLine && line.HTMLElement.classList.contains("pre-hidden")) {
-          line.HTMLElement.classList.remove("pre-hidden");
-        }
-
-        /* // Apply FeelSung class to lines that are at a distance of 2 or more from the active line
-              // Only for non-dot lines (regular lyrics lines)
-              if (activeLineIndex !== -1) {
-                  // Calculate distance from active line
-                  const distance = activeLineIndex - index;
-
-                  // If this is a Sung line that comes before the active line
-                  // and is not the line directly before the active line
-                  if (distance >= 2) {
-                      line.HTMLElement.classList.add("FeelSung");
-                  } else {
-                      line.HTMLElement.classList.remove("FeelSung");
-                  }
-              } else {
-                  line.HTMLElement.classList.remove("FeelSung");
-              } */
-
-        if (arr.length === index + 1) {
-          /* if (Credits && !Credits.classList.contains("Active")) {
-            Credits.classList.add("Active");
-          } */
-        }
-
         const checkNextLine = () => {
           const words = line.Syllables?.Lead;
           if (!words) return;
@@ -1426,131 +1090,6 @@ export function Animate(position: number): void {
                 );
               }
             } else if (word.AnimatorStore && word.Dot && !word.LetterGroup) {
-              // Handle dot sung state
-
-              // Again - undone
-              /* {
-                        const dotGroup = {
-                          HTMLElement: word.HTMLElement.parentElement,
-                          StartTime: words[0].StartTime,
-                          EndTime: words[words.length - 1].EndTime,
-                          TotalTime: words[words.length - 1].EndTime - words[0].StartTime,
-                        }
-                        if (!dotGroup.HTMLElement) return;
-
-                        const dotGroupState = getElementState(ProcessedPosition, words[0].StartTime, words[words.length - 1].EndTime);
-                        const percentage = getProgressPercentage(ProcessedPosition, words[0].StartTime, words[words.length - 1].EndTime);
-
-                        if (!line.AnimatorStore) {
-                          if (!(line as any).MainScaleRange) {
-                            (line as any).MainScaleRange = DotGroupAnimations.ScaleRange.map(
-                              (point) => {
-                                return {
-                                  Time: point.Time,
-                                  Value: point.Value
-                                }
-                              }
-                            );
-
-                            (line as any).MainScaleRange[2].Time += dotGroup.TotalTime;
-                            (line as any).MainScaleRange[3].Time = dotGroup.TotalTime;
-
-                            {
-                              const startPoint = (line as any).MainScaleRange[1]
-                              const endPoint = (line as any).MainScaleRange[2]
-
-                              const deltaTime = (endPoint.Time - startPoint.Time)
-
-                              const PulseInterval = 2.25;
-                              const DownPulse = 0.95;
-                              const UpPulse = 1.05;
-
-                              for (let iteration = Math.floor(deltaTime / PulseInterval); iteration > 0; iteration -= 1) {
-                                const time = (startPoint.Time + (iteration * PulseInterval))
-                                const value = ((iteration % 2 === 0) ? UpPulse : DownPulse) as any;
-
-                                (line as any).MainScaleRange.splice(
-                                  2, 0,
-                                  {
-                                    Time: time,
-                                    Value: value
-                                  }
-                                )
-                              }
-                            }
-
-                            for (const range of (line as any).MainScaleRange) {
-                              range.Time /= dotGroup.TotalTime
-                            }
-
-                            (line as any).MainScaleSpline = new CurveInterpolator(
-                              (line as any).MainScaleRange.map((metadata: any) => [metadata.Time, metadata.Value])
-                            )
-                          }
-
-                          if (!(line as any).MainOpacityRange) {
-                            (line as any).MainOpacityRange = DotGroupAnimations.OpacityRange.map(
-                              (point) => {
-                                return {
-                                  Time: point.Time,
-                                  Value: point.Value
-                                }
-                              }
-                            );
-
-                            (line as any).MainOpacityRange[2].Time += dotGroup.TotalTime;
-                            (line as any).MainOpacityRange[3].Time = dotGroup.TotalTime;
-
-                            for (const range of (line as any).MainOpacityRange) {
-                              range.Time /= dotGroup.TotalTime
-                            }
-
-                            (line as any).MainOpacitySpline = new CurveInterpolator(
-                              (line as any).MainOpacityRange.map((metadata: any) => [metadata.Time, metadata.Value])
-                            )
-                          }
-
-                          (line.AnimatorStore as any) = createDotGroupSprings();
-                          if (!line.AnimatorStore) return;
-                          (line.AnimatorStore as any).Scale.SetGoal(0, true);
-                          (line.AnimatorStore as any).YOffset.SetGoal(0, true);
-                          (line.AnimatorStore as any).Opacity.SetGoal(0, true);
-                        }
-                        const relativeTime = ((ProcessedPosition * 1000) - dotGroup.StartTime)
-		                    const timeScale = Clamp((relativeTime / dotGroup.TotalTime), 0, 1)
-
-                        let yOffset: number;
-                        if (dotGroupState === 'Sung') {
-                          yOffset = DotGroupYOffsetSpline.getPointAt(1)[1]
-                        } else {
-                          yOffset = DotGroupYOffsetSpline.getPointAt(timeScale)[1]
-                        }
-
-                        // Find our scale/opacity points
-                        const scaleIntersections = ((line as any).MainScaleSpline.getIntersects(timeScale) as number[][])
-                        const opacityIntersections = ((line as any).MainOpacitySpline.getIntersects(timeScale) as number[][])
-                        const scale = (
-                          (scaleIntersections.length === 0) ? 1
-                          : scaleIntersections[scaleIntersections.length - 1][1]
-                        )
-                        const opacity = (
-                          (opacityIntersections.length === 0) ? 1
-                          : opacityIntersections[opacityIntersections.length - 1][1]
-                        ) as any;
-
-                        (line.AnimatorStore as any).Scale.SetGoal(scale);
-                        (line.AnimatorStore as any).YOffset.SetGoal(yOffset);
-                        (line.AnimatorStore as any).Opacity.SetGoal(opacity);
-
-                        const currentScale = (line.AnimatorStore as any).Scale.Step(deltaTime);
-                        const currentYOffset = (line.AnimatorStore as any).YOffset.Step(deltaTime);
-                        const currentOpacity = (line.AnimatorStore as any).Opacity.Step(deltaTime);
-
-                        dotGroup.HTMLElement.style.transform = `translateY(calc(var(--DefaultLyricsSize) * ${currentYOffset}))`;
-                        dotGroup.HTMLElement.style.scale = `${currentScale}`;
-                        dotGroup.HTMLElement.style.opacity = easeSinOut(currentOpacity).toString();
-                      } */
-
               word.AnimatorStore.Scale.SetGoal(DotScaleSpline.at(1));
               word.AnimatorStore.YOffset.SetGoal(DotYOffsetSpline.at(1));
               word.AnimatorStore.Glow.SetGoal(DotGlowSpline.at(1));
@@ -1647,42 +1186,12 @@ export function Animate(position: number): void {
   } else if (CurrentLyricsType === "Line") {
     const arr = LyricsObject.Types.Line.Lines;
 
-    for (let index = 0; index < arr.length; index++) {
+    for (let n = 0; n < count; n++) {
+      const index = mounted ? mounted[n] : n;
       const line = arr[index];
-      if (!line.HTMLElement.isConnected) continue;
+      if (!line?.HTMLElement.isConnected) continue;
       const lineState = getElementState(ProcessedPosition, line.StartTime, line.EndTime);
-
       if (lineState === "Active") {
-        if (Blurring_LastLine !== index) {
-          applyBlur(arr, index, BlurMultiplier);
-          //applyScale(arr, index);
-          Blurring_LastLine = index;
-        }
-
-        if (!line.HTMLElement.classList.contains("Active")) {
-          line.HTMLElement.classList.add("Active");
-        }
-
-        if (line.HTMLElement.classList.contains("NotSung")) {
-          line.HTMLElement.classList.remove("NotSung");
-        }
-
-        if (line.HTMLElement.classList.contains("Sung")) {
-          line.HTMLElement.classList.remove("Sung");
-        }
-
-        if (line.DotLine) {
-          if (ProcessedPosition > line.EndTime - preHiddenDotLineMs) {
-            if (!line.HTMLElement.classList.contains("pre-hidden")) {
-              line.HTMLElement.classList.add("pre-hidden");
-            }
-          } else {
-            if (line.HTMLElement.classList.contains("pre-hidden")) {
-              line.HTMLElement.classList.remove("pre-hidden");
-            }
-          }
-        }
-
         const percentage = getProgressPercentage(ProcessedPosition, line.StartTime, line.EndTime);
 
         if (line.DotLine && line.Syllables?.Lead) {
@@ -1741,13 +1250,13 @@ export function Animate(position: number): void {
             const currentOpacity = dot.AnimatorStore.Opacity.Step(deltaTime);
 
             // Use translate3d to ensure GPU-accelerated transforms
-            queueStyle(
+            setStyleIfChanged(
               dot.HTMLElement,
               "transform",
               `translate3d(0, calc(var(--DefaultLyricsSize) * ${currentYOffset ?? 0}), 0)`
             ); // Use --DefaultLyricsSize?
-            queueStyle(dot.HTMLElement, "scale", `${currentScale}`);
-            queueStyle(dot.HTMLElement, "opacity", `${currentOpacity}`);
+            setStyleIfChanged(dot.HTMLElement, "scale", `${currentScale}`);
+            setStyleIfChanged(dot.HTMLElement, "opacity", `${currentOpacity}`);
             setStyleIfChanged(
               dot.HTMLElement,
               "--text-shadow-blur-radius",
@@ -1792,34 +1301,6 @@ export function Animate(position: number): void {
             );
             setStyleIfChanged(line.HTMLElement, "--text-shadow-opacity", `${currentGlow * 50}%`, 1);
           }
-        }
-        /* if (Credits?.classList.contains("Active")) {
-          Credits.classList.remove("Active");
-        } */
-      } else if (lineState === "NotSung") {
-        if (!line.HTMLElement.classList.contains("NotSung")) {
-          line.HTMLElement.classList.add("NotSung");
-        }
-        line.HTMLElement.classList.remove("Sung");
-        if (line.HTMLElement.classList.contains("Active")) {
-          line.HTMLElement.classList.remove("Active");
-        }
-        if (line.DotLine && !line.HTMLElement.classList.contains("pre-hidden")) {
-          line.HTMLElement.classList.add("pre-hidden");
-        }
-      } else if (lineState === "Sung") {
-        if (!line.HTMLElement.classList.contains("Sung")) {
-          line.HTMLElement.classList.add("Sung");
-        }
-        line.HTMLElement.classList.remove("Active", "NotSung");
-        if (line.DotLine && line.HTMLElement.classList.contains("pre-hidden")) {
-          line.HTMLElement.classList.remove("pre-hidden");
-        }
-
-        if (arr.length === index + 1) {
-          /* if (Credits && !Credits.classList.contains("Active")) {
-            Credits.classList.add("Active");
-          } */
         }
       }
     }

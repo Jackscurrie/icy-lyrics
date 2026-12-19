@@ -43,13 +43,6 @@
   transition: opacity 0.34s;
 }
 
-.icy-pip-wrapper #IcyLyricsPage .ContentBox {
-  --default-font-size: clamp(0.4rem, calc(1cqw * 3), 1.5rem);
-  /* Floor the NowBar height so very short popup windows still fit the
-     artwork + controls; grows naturally for taller windows. */
-  --Compact_NowBarHeight: max(54px, 15cqh);
-}
-
 #IcyLyricsPage {
   --NowBarWidth: calc(min(30cqw, 52cqh) * 1.1);
   --NowBarRightSpacing: calc(var(--NowBarWidth) / 4);
@@ -588,19 +581,6 @@
   width: 12cqw;
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .PlaybackControls
-  .PlaybackControl {
-  width: 14cqw !important;
-}
-
 #IcyLyricsPage.Fullscreen
   .ContentBox
   .NowBar
@@ -635,29 +615,6 @@
   width: 7cqw;
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .PlaybackControls
-  .PlaybackControl.ShuffleToggle,
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .PlaybackControls
-  .PlaybackControl.LoopToggle {
-  width: 10cqw !important;
-}
-
 #IcyLyricsPage.Fullscreen
   .ContentBox
   .NowBar
@@ -668,19 +625,6 @@
   .PlaybackControls
   .PlaybackControl.PlayStateToggle {
   width: 9.25cqw;
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .PlaybackControls
-  .PlaybackControl.PlayStateToggle {
-  width: 12cqw !important;
 }
 
 #IcyLyricsPage.Fullscreen
@@ -1017,9 +961,7 @@
   .MediaContent
   .VolumeControl {
   --VolumeLevel: 0;
-  /* Both are read back by the legacy handle — its diameter scales off the width,
-     its travel off the height — so PiP's wider capsule adapts for free and the
-     box is described in exactly one place. */
+  /* The handle diameter scales with capsule width and its travel with height. */
   --CapsuleWidth: 4cqw;
   --CapsuleHeight: 32cqh;
   position: absolute;
@@ -1234,19 +1176,7 @@
   opacity: 1;
 }
 
-/* PiP (~390px) and compact mode render the artwork small, which makes the track
-   skinny in absolute pixels — widen it relative to the box, mirroring the
-   .PlaybackControl overrides above. The inset is shared; the thickness is not,
-   since the two skins start from very different widths. */
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen.ShowVolumeSlider
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .VolumeControl,
+/* Widen the volume track to keep it usable with smaller artwork in compact mode. */
 #IcyLyricsPage.Fullscreen.ShowVolumeSlider:is(.CompactMode, .ForcedCompactMode)
   .ContentBox
   .NowBar
@@ -1258,15 +1188,6 @@
   right: 4cqw;
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen.ShowVolumeSlider.Exp_NewProgressBar
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .VolumeControl,
 #IcyLyricsPage.Fullscreen.ShowVolumeSlider.Exp_NewProgressBar:is(.CompactMode, .ForcedCompactMode)
   .ContentBox
   .NowBar
@@ -1278,15 +1199,6 @@
   --CapsuleWidth: 6.5cqw;
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen.ShowVolumeSlider:not(.Exp_NewProgressBar)
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .VolumeControl,
 #IcyLyricsPage.Fullscreen.ShowVolumeSlider:not(.Exp_NewProgressBar):is(.CompactMode, .ForcedCompactMode)
   .ContentBox
   .NowBar
@@ -1298,15 +1210,6 @@
   --CapsuleWidth: 2.2cqw;
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen.ShowVolumeSlider.Exp_NewProgressBar
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .VolumeControl:is(:hover, .Dragging),
 #IcyLyricsPage.Fullscreen.ShowVolumeSlider.Exp_NewProgressBar:is(.CompactMode, .ForcedCompactMode)
   .ContentBox
   .NowBar
@@ -1318,7 +1221,6 @@
   --CapsuleWidth: 8cqw;
 }
 
-.icy-pip-wrapper #IcyLyricsPage .VolumeControl .VolumeIcon svg,
 #IcyLyricsPage:is(.CompactMode, .ForcedCompactMode) .VolumeControl .VolumeIcon svg {
   height: 3.4cqh;
 }
@@ -1374,40 +1276,6 @@
   padding-left: calc(var(--LyricsRightSidePadding) * 1.45) !important;
 }
 
-#IcyLyricsPage .ContentBox .NowBar .Header .MediaBox .Heart {
-  width: 50cqw;
-  position: absolute;
-  top: 24.5cqh;
-  cursor: pointer;
-  margin: 0 1cqw;
-}
-
-#IcyLyricsPage .ContentBox .NowBar .Header:not(:has(> .Timeline)) .MediaBox .Heart {
-  width: 45cqw;
-  top: 25cqh;
-}
-
-#IcyLyricsPage
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox
-  .Heart
-  #IcyLyrics_HeartFill {
-  opacity: 0;
-  transition: opacity 0.25s;
-}
-
-#IcyLyricsPage
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox
-  .Heart.Filled
-  #IcyLyrics_HeartFill {
-  opacity: 1;
-}
-
 /* --- CompactMode/ForcedCompactMode styles, now independent of Fullscreen --- */
 
 #IcyLyricsPage.CompactMode .ContentBox,
@@ -1442,33 +1310,6 @@
   gap: var(--CompactNowBarHeaderGap);
   margin-left: var(--LyricsLeftSidePadding);
   margin-right: var(--LyricsRightSidePadding);
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header:has(.MediaBox:hover) {
-  margin-right: 0px !important;
-}
-
-/* In PIP, cap the (square) MediaBox by NowBar width too — otherwise on tall,
-   narrow popups the height-driven MediaBox overflows horizontally when the
-   NowBar expands on hover. */
-.icy-pip-wrapper
-  #IcyLyricsPage.CompactMode
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header,
-.icy-pip-wrapper
-  #IcyLyricsPage.ForcedCompactMode
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header {
-  --MediaBoxSize: min(100cqh, 90cqw);
 }
 
 #IcyLyricsPage.CompactMode .ContentBox .NowBar .Header .MediaBox,
@@ -1520,25 +1361,6 @@
   max-width: 100cqw;
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.CompactMode
-  .ContentBox
-  .NowBar
-  .Header
-  .Metadata
-  .SongName,
-.icy-pip-wrapper
-  #IcyLyricsPage.ForcedCompactMode
-  .ContentBox
-  .NowBar
-  .Header
-  .Metadata
-  .SongName {
-  font-size: clamp(0.9rem, calc(1cqw * 3.5), 1.25rem) !important;
-  line-height: 1.4 !important;
-  max-width: 100cqw;
-}
-
 #IcyLyricsPage.CompactMode
   .ContentBox
   .NowBar
@@ -1565,25 +1387,6 @@
   .Artists {
   font-size: 1.5rem !important;
   line-height: 2rem !important;
-  max-width: 100cqw;
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage.CompactMode
-  .ContentBox
-  .NowBar
-  .Header
-  .Metadata
-  .Artists,
-.icy-pip-wrapper
-  #IcyLyricsPage.ForcedCompactMode
-  .ContentBox
-  .NowBar
-  .Header
-  .Metadata
-  .Artists {
-  font-size: clamp(0.7rem, calc(1cqw * 2.8), 0.95rem) !important;
-  line-height: 1.4 !important;
   max-width: 100cqw;
 }
 
@@ -1688,14 +1491,6 @@
   margin-top: calc(var(--Compact_NowBarHeight) + 50cqw);
 }
 
-.icy-pip-wrapper
-  #IcyLyricsPage.IcyRenderer:has(.MediaBox:hover)
-  .ContentBox
-  .LyricsContainer {
-  margin-top: 21cqh !important;
-  opacity: 0 !important;
-}
-
 #IcyLyricsPage.CompactMode.CompactifyEnabledCompactMode
   .ContentBox
   .NowBar
@@ -1703,13 +1498,6 @@
   .Header:has(.MediaBox:hover)
   .Metadata,
 #IcyLyricsPage.ForcedCompactMode.CompactifyEnabledCompactMode
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header:has(.MediaBox:hover)
-  .Metadata,
-.icy-pip-wrapper
-  #IcyLyricsPage
   .ContentBox
   .NowBar
   .CenteredView
@@ -1826,86 +1614,6 @@
   height: 9.5vh !important;
 }
 
-/* #IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox
-  .MediaContent:has(.Heart)
-  > *:not(.Heart) {
-  transition:
-    scale 0.24s,
-    opacity 0.24s !important;
-}
-
-#IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox
-  .MediaContent:has(.Heart:hover)
-  > *:not(.Heart) {
-  opacity: 0.85 !important;
-  scale: 0.975;
-} */
-
-#IcyLyricsPage
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox
-  .Heart:not(.Filled):hover
-  #IcyLyrics_HeartFill {
-  opacity: 0.25;
-}
-
-#IcyLyricsPage .ContentBox .NowBar .Header .MediaBox .Heart {
-  transition: scale 0.85s
-      linear(
-        0,
-        0.009 0.9%,
-        0.037 1.9%,
-        0.088 3%,
-        0.155 4.1%,
-        0.307 6.1%,
-        0.783 11.7%,
-        1.007 15%,
-        1.088 16.6%,
-        1.146 18.1%,
-        1.189 19.7%,
-        1.215 21.4%,
-        1.224 23.6%,
-        1.207 26%,
-        1.171 28.4%,
-        1.057 34.4%,
-        1.009 37.4%,
-        0.971 40.8%,
-        0.953 44.2%,
-        0.953 49.1%,
-        0.997 60.4%,
-        1.01 66.8%,
-        1
-      ),
-    opacity 0.95s
-}
-
-#IcyLyricsPage .ContentBox .NowBar .Header .MediaBox .Heart {
-  --hover-scale-padding: 0.075;
-  --press-scale-padding: 0.245;
-}
-
-#IcyLyricsPage .ContentBox .NowBar .Header .MediaBox .Heart:hover {
-  scale: calc(1 - var(--hover-scale-padding));
-}
-
-#IcyLyricsPage .ContentBox .NowBar .Header .MediaBox .Heart.press02 {
-  scale: calc(1 + var(--press-scale-padding)) !important;
-}
-
-#IcyLyricsPage .ContentBox .NowBar .Header .MediaBox .Heart.reverse_press02 {
-  scale: calc(1 - var(--press-scale-padding)) !important;
-}
-
 #IcyLyricsPage.Fullscreen.IcyRenderer:not(
     .CompactifyEnabledCompactMode
   ).CompactMode:has(.MediaBox:hover)
@@ -1996,79 +1704,6 @@
   > div {
   padding: 0.2em 0.5em 1em 0.5em !important;
 }
-
-.icy-pip-wrapper
-  #IcyLyricsPage
-  .ContentBox
-  .NowBar:has(.CenteredView .Header .MediaBox:hover) {
-  /* Hover-expanded NowBar should grow with popup height, but never exceed
-     popup height and never exceed what the (square) MediaBox can render
-     (capped by popup width on tall, narrow popups). */
-  height: min(
-    95cqh,
-    calc(var(--Compact_NowBarHeight) + 73.5cqh),
-    calc(var(--Compact_NowBarHeight) + 90cqw)
-  ) !important;
-}
-
-.icy-pip-wrapper #IcyLyricsPage .ContentBox .LyricsContainer {
-  transition: opacity 0.2s !important;
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage.Fullscreen
-  .ContentBox
-  .NowBar
-  .CenteredView
-  .Header
-  .MediaBox
-  .MediaContent
-  .ViewControls {
-  height: 12cqh !important;
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage
-  .LyricsContainer
-  .LyricsContent
-  .simplebar-content-wrapper
-  .IcyLyricsScrollContainer {
-  padding-top: 14.5cqh !important;
-}
-
-.icy-pip-wrapper #IcyLyricsPage {
-  /* Side paddings scale with popup width but are clamped to avoid being too
-     thin on tiny popups or unnecessarily wide on resized large popups. */
-  --LyricsLeftSidePadding: clamp(0.75rem, 7cqw, 5.5rem) !important;
-  --LyricsRightSidePadding: clamp(0.75rem, 7.5cqw, 5.5rem) !important;
-}
-
-.icy-pip-wrapper #IcyLyricsPage:not(.IcyRenderer) {
-  --LyricsLeftSidePadding: clamp(0.5rem, 4cqw, 3.5rem);
-  --LyricsRightSidePadding: clamp(0.5rem, 4.5cqw, 3.5rem);
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage.CompactMode
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox
-  .MediaImageContainer {
-  transition: border-radius 0.3s !important;
-}
-
-.icy-pip-wrapper
-  #IcyLyricsPage.CompactMode
-  .ContentBox
-  .NowBar
-  .Header
-  .MediaBox:not(:hover)
-  .MediaImageContainer {
-  border-radius: 9cqh !important;
-  --BorderRadius: 9cqh !important;
-}
-
 
 #IcyLyricsPage .MediaImageContainer {
   overflow: hidden;

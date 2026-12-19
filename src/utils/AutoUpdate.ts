@@ -2,10 +2,10 @@ import { gt as isNewerVersion, valid as validVersion } from "semver";
 
 import { ProjectVersion } from "../../project/config.ts";
 
-export const ICY_UPDATE_MANIFEST_URL = "https://jackscurrie.com/downloads/icy-lyrics-update.json";
+import { fetchWithManifestPrefetch, ICY_UPDATE_MANIFEST_URL, MANIFEST_TIMEOUT_MS } from "./ManifestRequest.ts";
+export { ICY_UPDATE_MANIFEST_URL };
 
 const UPDATE_STATE_KEY = "__ICY_LYRICS_UPDATE_STATE__";
-const MANIFEST_TIMEOUT_MS = 2_000;
 const RUNTIME_TIMEOUT_MS = 12_000;
 const HANDOFF_TIMEOUT_MS = 2_000;
 const MAX_RUNTIME_BYTES = 8 * 1024 * 1024;
@@ -180,7 +180,7 @@ function executeRemoteRuntime(source: string, sourceUrl: string) {
 }
 
 export async function tryRunStartupUpdate(dependencies: StartupUpdateDependencies = {}) {
-  const fetcher = dependencies.fetch ?? globalThis.fetch;
+  const fetcher = dependencies.fetch ?? fetchWithManifestPrefetch;
   const digest = dependencies.digest ?? sha256Hex;
   const execute = dependencies.execute ?? executeRemoteRuntime;
   const currentVersion = dependencies.currentVersion ?? ProjectVersion;

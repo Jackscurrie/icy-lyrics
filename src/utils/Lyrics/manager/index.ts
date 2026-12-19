@@ -222,7 +222,7 @@ async function buildRecord(
     throw new InvalidLocalTtmlError();
   }
 
-  const lyrics = normalizeLyricsSchema(cloneLyrics(parsedResult.Result));
+  const lyrics = parsedResult.Result;
   await ProcessLyrics(lyrics);
   lyrics.uri = uri;
   lyrics.source = "ldb";
@@ -282,7 +282,8 @@ async function get(uri: string): Promise<Record<string, any> | null> {
       record.parsed?.cacheVersion === LOCAL_TTML_CACHE_VERSION &&
       isLyricsObject(record.parsed.lyrics)
     ) {
-      const lyrics = normalizeLyricsSchema(cloneLyrics(record.parsed.lyrics));
+      // IndexedDB has already returned an independent structured clone.
+      const lyrics = normalizeLyricsSchema(record.parsed.lyrics);
       lyrics.uri = uri;
       lyrics.source = "ldb";
       return lyrics;
@@ -291,7 +292,7 @@ async function get(uri: string): Promise<Record<string, any> | null> {
     if (!record.rawTtml) return null;
     const refreshed = await buildRecord(uri, record.rawTtml, record);
     await db.put(ObjectStores.LocalTtmlByUri, refreshed);
-    return cloneLyrics(refreshed.parsed.lyrics);
+    return refreshed.parsed.lyrics;
   } catch (error) {
     logger.error("get failed", error, { uri });
     return null;

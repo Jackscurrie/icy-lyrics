@@ -16,14 +16,14 @@ export function normalizeCreatorArtworkUrl(value: unknown): string {
 /** Deduplicates recovery and limits requests while opening a library of old drafts. */
 export function createCreatorDraftArtworkResolver(services: {
   resolveTrack: (uri: string) => Promise<{ coverUrl: string } | null>;
-  persist: (uri: string, coverUrl: string) => Promise<void>;
+  persist: (uri: string, coverUrl: string, draftIds?: readonly string[]) => Promise<void>;
 }) {
   const pending = new Map<string, Promise<string>>();
   const covers = new Map<string, string>();
   const waiting: Array<() => void> = [];
   let active = 0;
 
-  return (uri: string, failedUrl = ""): Promise<string> => {
+  return (uri: string, failedUrl = "", draftIds?: readonly string[]): Promise<string> => {
     if (!/^spotify:track:[A-Za-z\d]{22}$/u.test(uri)) return Promise.resolve("");
     const cached = covers.get(uri);
     if (cached && cached !== failedUrl) return Promise.resolve(cached);
@@ -41,7 +41,10 @@ export function createCreatorDraftArtworkResolver(services: {
         covers.set(uri, cover);
         // Artwork recovery must not make the draft inaccessible if optional
         // presentation metadata cannot be persisted on this device.
-        try { await services.persist(uri, cover); } catch { /* Retry on a future opening. */ }
+        try {
+          if (draftIds) await services.persist(uri, cover, draftIds);
+          else await services.persist(uri, cover);
+        } catch { /* Retry on a future opening. */ }
         return cover;
       } finally {
         const next = waiting.shift();

@@ -8,8 +8,7 @@
   #IcyLyricsPage,
   #IcyLyricsNPVCard,
   icy-lyrics-modal.IcyLyricsModal,
-  .iltoaster,
-  .icy-pip-wrapper
+  .iltoaster
 ) {
   /* ─── Color: text ─────────────────────────────────────────────────────── */
   --color-text-primary: hsla(0, 0%, 100%, 0.92);

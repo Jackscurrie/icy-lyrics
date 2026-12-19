@@ -361,13 +361,6 @@ button.IcyLyricsPlaybarButton[aria-pressed="true"] { color: var(--spice-button, 
   transform: translateY(0);
 }
 
-#IcyLyrics_PopupLyricsButton svg {
-  fill: var(--encore-icon-fill, currentColor);
-  height: var(--encore-icon-height, var(--encore-graphic-size-decorative-base));
-  width: var(--encore-icon-width, var(--encore-graphic-size-decorative-base));
-  transform: translateY(2px);
-}
-
 button:has(#IcyLyricsPageSvg)::after {
   transform: translateX(-370%) translateY(-40%) !important;
 }
@@ -856,11 +849,6 @@ icy-lyrics-modal.IcyLyricsModal .il-modal-overlay-animated.Active .il-modal-cont
 
 #IcyLyricsPage .ContentBox.LyricsHidden .ViewControls #NowBarSideToggle {
   display: none !important;
-}
-
-#IcyLyricsPage.episode-content-type .ContentBox .NowBar .Heart {
-  opacity: 0 !important;
-  pointer-events: none !important;
 }
 
 .IL_spinAnimation {

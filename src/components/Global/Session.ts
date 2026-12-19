@@ -41,6 +41,8 @@ const Session = {
     sessionHistory = filtered;
   },
   PushToHistory: (data: Location) => {
+    // Keep a small navigation history instead of retaining every search result state.
+    if (sessionHistory.length >= 32) sessionHistory.shift();
     sessionHistory.push(data);
   },
 };

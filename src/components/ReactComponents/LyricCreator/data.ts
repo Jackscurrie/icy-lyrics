@@ -1,13 +1,14 @@
-import Platform from "../../Global/Platform.ts";
-import { lookupIcyLyricsDatabase } from "../../../utils/API/IcyLyricsDatabase.ts";
-import { Query } from "../../../utils/API/Query.ts";
 import { $currentLyricsData, $useLocalTtmlLyrics } from "../../../utils/stores.ts";
 import { LyricsStore } from "../../../utils/Lyrics/fetchLyrics.ts";
 import { LocalLyricsManager } from "../../../utils/Lyrics/manager/index.ts";
-import { lyricsFromIcyDatabaseLookup } from "../../../utils/Lyrics/IcyLyricsDatabase.ts";
-import { decodeLyricsPayload } from "../../../utils/Lyrics/payload.ts";
-import { ProcessLyrics } from "../../../utils/Lyrics/ProcessLyrics.ts";
+import {
+  automaticIcyLyrics,
+  automaticRemoteLyrics,
+  requestIcyLyrics,
+  requestRemoteLyrics,
+} from "../../../utils/Lyrics/remoteLyrics.ts";
 import { isLyricsObject, normalizeLyricsSchema } from "../../../utils/Lyrics/schema.ts";
+import { isSpicyUpdateSentinel } from "../../../utils/Lyrics/updateSentinel.ts";
 import type { CreatorMetadata, CreatorSourceProvenance } from "./model.ts";
 import { normalizeCreatorArtworkUrl } from "./draftArtwork.ts";
 
@@ -492,13 +493,13 @@ function sourceFromLyrics(
   };
 }
 
-function inMemoryLyrics(uri: string): Record<string, any> | null {
-  const raw = $currentLyricsData.get();
-  if (!raw || raw.startsWith("NO_LYRICS:")) return null;
+function inMemoryLyrics(uri: string, raw: string): Record<string, any> | null {
+  if (!raw || raw.startsWith("NO_LYRICS:") || !raw.includes(JSON.stringify(uri))) return null;
   try {
     const lyrics = normalizeLyricsSchema(JSON.parse(raw));
     const localDisabled = lyrics?.source === "ldb" && !$useLocalTtmlLyrics.get();
-    return isLyricsObject(lyrics) && lyrics.uri === uri && !localDisabled ? lyrics : null;
+    return isLyricsObject(lyrics) && lyrics.uri === uri && !localDisabled && !isSpicyUpdateSentinel(lyrics)
+      ? lyrics : null;
   } catch {
     return null;
   }
@@ -530,7 +531,7 @@ export async function loadLyricsForCreator(
     const localRecord = shouldReadLocal ? await LocalLyricsManager.getRecord(uri) : null;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (localRecord?.parsed?.lyrics && isLyricsObject(localRecord.parsed.lyrics)) {
-      const lyrics = normalizeLyricsSchema(structuredClone(localRecord.parsed.lyrics));
+      const lyrics = normalizeLyricsSchema(localRecord.parsed.lyrics);
       lyrics.uri = uri;
       lyrics.source = "ldb";
       return {
@@ -540,7 +541,11 @@ export async function loadLyricsForCreator(
     }
     if (preference === "ldb") return unavailableCreatorSource(preference);
 
-    const memory = inMemoryLyrics(uri);
+    const raw = $currentLyricsData.get();
+    if (raw === `NO_LYRICS:${uri}`) {
+      return { lyrics: null, source: { code: "draft", label: "No lyrics found" } };
+    }
+    const memory = inMemoryLyrics(uri, raw);
     if (memory) {
       return {
         lyrics: memory,
@@ -548,9 +553,12 @@ export async function loadLyricsForCreator(
       };
     }
 
-    const cached = await LyricsStore.GetItem(uri);
+    const cached = await LyricsStore.GetItem(uri).catch(() => undefined);
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    if (isLyricsObject(cached)) {
+    if (cached === "NO_LYRICS") {
+      return { lyrics: null, source: { code: "draft", label: "No lyrics found" } };
+    }
+    if (isLyricsObject(cached) && !isSpicyUpdateSentinel(cached)) {
       const lyrics = normalizeLyricsSchema({ ...cached, uri });
       return {
         lyrics,
@@ -560,10 +568,14 @@ export async function loadLyricsForCreator(
   }
 
   if (preference === "auto" || preference === "icy") {
-    const icyLookup = await lookupIcyLyricsDatabase(uri, { signal });
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const icyLyrics = await lyricsFromIcyDatabaseLookup(icyLookup, uri, { signal });
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const { lyrics: icyLyrics } = preference === "icy"
+      ? await requestIcyLyrics(uri, signal)
+      : await automaticIcyLyrics.run(uri, signal).catch((error) => {
+          signal?.throwIfAborted();
+          console.warn("Icy Lyrics lookup failed, continuing with fallback", error);
+          return { lyrics: null };
+        });
+    signal?.throwIfAborted();
     if (icyLyrics) {
       return {
         lyrics: icyLyrics,
@@ -578,17 +590,12 @@ export async function loadLyricsForCreator(
 
   const trackId = uri.split(":")[2];
   if (!trackId) return { lyrics: null, source: { code: "draft", label: "No source" } };
-  const accessToken = await Platform.GetSpotifyAccessToken();
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  const result = await Query(
-    [{ operation: "lyrics", variables: buildCreatorLyricsQueryVariables(trackId, preference) }],
-    { "SpicyLyrics-WebAuth": `Bearer ${accessToken}` },
-    { signal }
-  );
-  const lyricResult = result.get("0");
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  if (!lyricResult || lyricResult.httpStatus !== 200) {
-    if (preference !== "auto" && lyricResult?.httpStatus === 404) {
+  const { status, lyrics } = preference === "auto"
+    ? await automaticRemoteLyrics.run(uri, signal)
+    : await requestRemoteLyrics(uri, signal, buildCreatorLyricsQueryVariables(trackId, preference));
+  signal?.throwIfAborted();
+  if (!lyrics) {
+    if (preference !== "auto" && status === 404) {
       return unavailableCreatorSource(preference);
     }
     return {
@@ -596,19 +603,13 @@ export async function loadLyricsForCreator(
       source: {
         code: "draft",
         label:
-          lyricResult?.httpStatus === 503
+          status === 503
             ? `${creatorLyricsSourcePreferenceLabel(preference)} request queued`
             : "No lyrics found",
       },
     };
   }
 
-  const lyrics = await decodeLyricsPayload(lyricResult.data, { signal });
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  if (!lyrics) return { lyrics: null, source: { code: "draft", label: "No lyrics found" } };
-  await ProcessLyrics(lyrics);
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  lyrics.uri = uri;
   if (preference !== "auto" && lyrics.source !== preference) {
     return unavailableCreatorSource(preference);
   }

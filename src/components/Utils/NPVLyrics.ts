@@ -1,12 +1,11 @@
 // Compact lyrics card injected into Spotify's right-sidebar Now Playing View.
 // Reuses the full synced lyrics pipeline by opening the page (PageView.Open)
 // into the card body in cardMode. Because the pipeline is a global singleton
-// (PageView.PageContainer), the card is strictly exclusive with the main page,
-// PiP and fullscreen — a single reconciler keeps the card in whichever state
+// (PageView.PageContainer), the card is strictly exclusive with the main page
+// and fullscreen — a single reconciler keeps the card in whichever state
 // the live conditions allow.
 import PageView from "../Pages/PageView.ts";
 import Fullscreen from "./Fullscreen.ts";
-import { IsPIP, _IsPIP_after, IsPIPOpening } from "./PopupLyrics.ts";
 import Session from "../Global/Session.ts";
 import Global from "../Global/Global.ts";
 import { Icons } from "../Styling/Icons.ts";
@@ -17,6 +16,7 @@ import {
   $currentLyricsData,
   $disableNpvLyrics,
   $hideNpvLyricsWhenUnavailable,
+  $lyricsViewportVisible,
 } from "../../utils/stores.ts";
 import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
 import Logger from "../../utils/Logger.ts";
@@ -29,6 +29,23 @@ let initialized = false;
 let cardEl: HTMLElement | null = null;
 let cardBodyEl: HTMLElement | null = null;
 let cardOwnsPage = false;
+let visibilityObserver: IntersectionObserver | undefined;
+
+function setCardOwnership(active: boolean) {
+  cardOwnsPage = active;
+  visibilityObserver?.disconnect();
+  visibilityObserver = undefined;
+  $lyricsViewportVisible.set(true);
+  const card = cardEl;
+  if (!active || !card || typeof IntersectionObserver === "undefined") return;
+  const observer = new IntersectionObserver((entries) => {
+    if (visibilityObserver !== observer || !card.isConnected) return;
+    const latest = entries.at(-1);
+    if (latest) $lyricsViewportVisible.set(latest.isIntersecting);
+  }, { rootMargin: "100px 0px" });
+  visibilityObserver = observer;
+  observer.observe(card);
+}
 let cardMaid: Maid | null = null;
 const watcherMaid = new Maid();
 
@@ -65,11 +82,6 @@ export async function DeRenderNPVCard(): Promise<void> {
   await teardownCard();
 }
 
-/** Ask the card to re-check its conditions (e.g. after an aborted PiP open). */
-export function RequestNPVCardEvaluate(): void {
-  scheduleEvaluate();
-}
-
 /**
  * True when the lyrics pipeline has positively reported "no lyrics" for the
  * track that's playing right now. `$currentLyricsData` carries the
@@ -88,19 +100,16 @@ function hiddenForMissingLyrics(): boolean {
 
 function desiredState(): CardState {
   if ($disableNpvLyrics.get()) return "DORMANT";
-  const npv = getNPV();
-  // closest("[inert]") covers the whole .Root__right-sidebar <-> aside chain
-  if (!npv || !npv.isConnected || npv.closest("[inert]")) return "DORMANT";
   const pageBusyElsewhere =
     (PageView.IsOpened && !cardOwnsPage) ||
-    IsPIP ||
-    _IsPIP_after ||
-    IsPIPOpening ||
     Fullscreen.IsOpen ||
     Fullscreen.CinemaViewOpen ||
     Spicetify.Platform.History.location.pathname === "/IcyLyrics" ||
     Spicetify.Platform.History.location.pathname === "/IcyLyrics/creator";
   if (pageBusyElsewhere) return "DORMANT";
+  const npv = getNPV();
+  // closest("[inert]") covers the whole .Root__right-sidebar <-> aside chain
+  if (!npv || !npv.isConnected || npv.closest("[inert]")) return "DORMANT";
   if (hiddenForMissingLyrics()) return "DORMANT";
   return $npvLyricsOpen.get() ? "ACTIVE" : "SHELL";
 }
@@ -108,7 +117,7 @@ function desiredState(): CardState {
 async function teardownCard(): Promise<void> {
   const ownedPage = cardOwnsPage;
   // Drop ownership first so PageView's card guard doesn't recurse into us.
-  cardOwnsPage = false;
+  setCardOwnership(false);
   try {
     if (ownedPage) await PageView.Destroy();
   } finally {
@@ -350,20 +359,20 @@ async function reconcile(): Promise<void> {
 
   if (desired === "ACTIVE" && !cardOwnsPage && cardBodyEl) {
     refreshCardUI();
-    cardOwnsPage = true;
+    setCardOwnership(true);
     try {
       await PageView.Open(cardBodyEl, { cardMode: true });
-      if (!PageView.IsOpened) cardOwnsPage = false;
+      if (!PageView.IsOpened) setCardOwnership(false);
     } catch (err) {
-      cardOwnsPage = false;
+      setCardOwnership(false);
       throw err;
     }
   } else if (desired === "SHELL" && cardOwnsPage) {
-    cardOwnsPage = false;
+    setCardOwnership(false);
     try {
       await PageView.Destroy();
     } catch (err) {
-      cardOwnsPage = PageView.IsOpened;
+      setCardOwnership(PageView.IsOpened);
       throw err;
     }
     refreshCardUI();
@@ -390,8 +399,7 @@ async function evaluate(): Promise<void> {
   }
 }
 
-// Coalescing debounce: lets multi-step flows (PiP close, the page handover in
-// PageView.Open) finish before conditions are re-read.
+// Coalescing debounce: lets the page handover in PageView.Open finish before conditions are re-read.
 function scheduleEvaluate(): void {
   if (evaluateTimer !== null) return;
   // A morph is in flight — its settle handler re-schedules us. See
@@ -489,7 +497,6 @@ export function initNPVLyrics(): void {
     "page:open",
     "fullscreen:open",
     "fullscreen:exit",
-    "platform:history",
     // A new track invalidates any "no lyrics" hide — re-render and let the
     // freshly opened page fetch decide whether it stays.
     "playback:songchange",
@@ -499,6 +506,15 @@ export function initNPVLyrics(): void {
       Global.Event.unListen(id);
     });
   }
+
+  const isLyricsRoute = (path?: string) => path === "/IcyLyrics" || path === "/IcyLyrics/creator";
+  let onLyricsRoute = isLyricsRoute(Spicetify.Platform.History.location?.pathname);
+  const historyId = Global.Event.listen("platform:history", ({ pathname }) => {
+    const active = isLyricsRoute(pathname);
+    if (active !== onLyricsRoute) scheduleEvaluate();
+    onLyricsRoute = active;
+  });
+  watcherMaid.Give(() => Global.Event.unListen(historyId));
 
   watcherMaid.Give($npvLyricsOpen.listen(() => scheduleEvaluate()));
   watcherMaid.Give($npvLyricsExpanded.listen(() => scheduleEvaluate()));

@@ -308,7 +308,10 @@ export const SpotifyPlayer = {
       }
       register() {
         buttonsStash.add(this.element);
-        rightContainer?.prepend(this.element);
+        if (!rightContainer?.isConnected) rightContainer = getSpotifyPlaybarControls();
+        if (rightContainer && this.element.parentElement !== rightContainer) {
+          rightContainer.prepend(this.element);
+        }
       }
       deregister() {
         buttonsStash.delete(this.element);
@@ -327,6 +330,8 @@ export const SpotifyPlayer = {
 
     const widgetStash = new Set<HTMLElement>();
     let nowPlayingWidget: HTMLElement | null;
+    let widgetObserver: MutationObserver | undefined;
+    let widgetTimer: ReturnType<typeof setTimeout> | undefined;
 
     type WidgetOnClick = (widget: Widget) => void;
 
@@ -406,45 +411,51 @@ export const SpotifyPlayer = {
         return this._active;
       }
       register() {
+        if (widgetStash.has(this.element)) return;
         widgetStash.add(this.element);
-        nowPlayingWidget?.append(this.element);
+        if (widgetStash.size === 1) attachObserver();
+        else if (nowPlayingWidget?.isConnected) nowPlayingWidget.append(this.element);
       }
       deregister() {
         widgetStash.delete(this.element);
+        if (!widgetStash.size) {
+          clearTimeout(widgetTimer);
+          widgetObserver?.disconnect();
+          widgetObserver = undefined;
+          nowPlayingWidget = null;
+        }
         this.element.remove();
       }
     }
 
     function waitForWidgetMounted() {
+      clearTimeout(widgetTimer);
+      if (!widgetStash.size) return;
       nowPlayingWidget = document.querySelector<HTMLElement>(".main-nowPlayingWidget-nowPlaying");
       if (!nowPlayingWidget) {
-        setTimeout(waitForWidgetMounted, 300);
+        widgetTimer = setTimeout(waitForWidgetMounted, 300);
         return;
       }
       nowPlayingWidget.append(...Array.from(widgetStash));
     }
 
-    (function attachObserver() {
+    function attachObserver() {
+      if (!widgetStash.size) return;
       const leftPlayer =
         document.querySelector<HTMLElement>(".main-nowPlayingBar-left") ??
         document.querySelector<HTMLElement>(".qqAX5M23YurntqVJ_8Dt") ??
         document.querySelector<HTMLElement>(".main-nowPlayingWidget-actionButtonWrapper") ??
         document.querySelector<HTMLElement>(".main-nowPlayingWidget-nowPlaying > div:last-of-type");
       if (!leftPlayer) {
-        setTimeout(attachObserver, 300);
+        widgetTimer = setTimeout(attachObserver, 300);
         return;
       }
       waitForWidgetMounted();
-      const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          if (mutation.removedNodes.length > 0) {
-            nowPlayingWidget = null;
-            waitForWidgetMounted();
-          }
-        }
+      widgetObserver = new MutationObserver(() => {
+        if (!nowPlayingWidget?.isConnected) waitForWidgetMounted();
       });
-      observer.observe(leftPlayer, { childList: true });
-    })();
+      widgetObserver.observe(leftPlayer, { childList: true });
+    }
 
     return { Button, Widget };
   })(),

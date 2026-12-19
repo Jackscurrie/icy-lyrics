@@ -12,7 +12,6 @@ import { applyAutoTimingCandidateWithOffset, buildAutoTimingCandidateWithOffset 
 import { autoTimingModelRepository } from "./modelRepository.ts";
 import { transcribeAutoTimingAudio } from "./workerClient.ts";
 import { CreatorTaskScope, type CreatorTask } from "./session.ts";
-import { autoTimingLanguage } from "./language.ts";
 import { clampAutoTimingProgress, createAutoTimingProgressTracker } from "./progress.ts";
 import AutoTimingProgressBar from "./AutoTimingProgressBar.tsx";
 import type {
@@ -188,6 +187,8 @@ export default function AutoTimingDialog({
       task.throwIfCancelled();
       const { manifest, definition } =
         await autoTimingModelRepository.getInstalledDefinition(requestedModel);
+      task.throwIfCancelled();
+      const { autoTimingLanguage } = await import("./language.ts");
       task.throwIfCancelled();
       const transcription = await transcribeAutoTimingAudio({
         pcm: audio.pcm,

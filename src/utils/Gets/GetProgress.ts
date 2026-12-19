@@ -1,4 +1,4 @@
-import { $playbackOffset } from "../stores.ts";
+import { $currentLyricsType, $lyricsContainerExists, $lyricsViewportVisible, $playbackOffset } from "../stores.ts";
 import { getLyricsPlaybackClockPosition } from "../PlaybackClock.ts";
 import { SpotifyPlayer } from "./../../components/Global/SpotifyPlayer.ts";
 
@@ -30,11 +30,8 @@ let lastStateReading: {
   ReadAt: number;
   WasPlaying: boolean;
 } | null = null;
-const syncTimings = [0.05, 0.1, 0.15, 0.75];
-let canSyncNonLocalTimestamp = SpotifyPlayer?.IsPlaying ? syncTimings.length : 0;
-// Forward lead (ms) added to every position to compensate for audio-output
-// latency. A perceptual dial, not a correctness value: raise it if the sweep
-// lands behind the beat, lower it if it runs ahead.
+let timer: ReturnType<typeof setTimeout> | undefined;
+let generation = 0;
 // Deltas within this window are treated as jitter and smoothed; larger deltas
 // (seeks/track changes) snap immediately. Kept well below any deliberate seek (>=1s).
 const JITTER_RESYNC_THRESHOLD = 500;
@@ -69,7 +66,7 @@ function clampToTrack(position: number): number {
  * (jitter) are corrected gently and symmetrically, with no net bias or added delay.
  */
 function normalizeProgress(position: number, isPlaying: boolean): number {
-  const trackId = SpotifyPlayer.GetId() ?? null;
+  const trackId = SpotifyPlayer.GetUri() ?? null;
   const measured = clampToTrack(position);
   const now = Date.now();
 
@@ -107,22 +104,41 @@ function normalizeProgress(position: number, isPlaying: boolean): number {
   return predicted;
 }
 
-export const requestPositionSync = () => {
+// Cancel in-flight samples as well as the next poll. The old loop must never
+// resurrect itself after a seek, track change, or viewport handoff.
+export function refreshPositionSync() {
+  generation++;
+  clearTimeout(timer);
+  syncedPosition = predictedProgress = lastLocalSample = lastStateReading = null;
+  const type = $currentLyricsType.get();
+  if ($lyricsContainerExists.get() && $lyricsViewportVisible.get() &&
+      (type === "Line" || type === "Syllable")) {
+    requestPositionSync(generation);
+  }
+}
+
+function requestPositionSync(token: number) {
+  const schedule = (delay: number) => {
+    if (generation === token) timer = setTimeout(() => requestPositionSync(token), delay);
+  };
   try {
     const SpotifyPlatform = Spicetify.Platform;
     const startedAt = Date.now();
-    const isLocallyPlaying = SpotifyPlatform.PlaybackAPI._isLocal;
+    const uri = SpotifyPlayer.GetUri();
+    const isLocallyPlaying = SpotifyPlatform.PlaybackAPI?._isLocal;
 
     const getLocalPosition = () => {
       return SpotifyPlatform.PlayerAPI._contextPlayer
         .getPositionState({})
         .then(({ position }: { position: number }) => {
+          if (generation !== token || uri !== SpotifyPlayer.GetUri()) return null;
           // getPositionState is async: the resolved position is current somewhere
           // between the request and now. Use the NTP-style round-trip midpoint as
           // the best jitter-free estimate of when the sample was taken (anchoring
           // to startedAt would over-extrapolate by the full, variable IPC latency).
           const sampledAt = startedAt + (Date.now() - startedAt) / 2;
           const sampled = Number(position);
+          if (!Number.isFinite(sampled)) return null;
 
           // Not every client refreshes getPositionState continuously — on some
           // builds it only moves when the player emits a state change, so the
@@ -204,56 +220,36 @@ export const requestPositionSync = () => {
         });
     };
 
-    const getNonLocalPosition = () => {
-      return (
-        canSyncNonLocalTimestamp > 0
-          ? SpotifyPlatform.PlayerAPI._contextPlayer.resume({})
-          : Promise.resolve()
-      ).then(() => {
-        canSyncNonLocalTimestamp = Math.max(0, canSyncNonLocalTimestamp - 1);
-        const state = SpotifyPlatform.PlayerAPI._state;
-        // positionAsOfTimestamp is only live while playing; the (now - timestamp)
-        // term extrapolates it forward. While paused timestamp is frozen, so that
-        // term would make the position creep forward — only extrapolate while
-        // actually playing, otherwise report the static position as-is.
-        const Position = Spicetify.Player.isPlaying()
-          ? state.positionAsOfTimestamp + (Date.now() - state.timestamp)
-          : state.positionAsOfTimestamp;
-        return {
-          StartedSyncAt: startedAt,
-          Position,
-        };
-      });
-    };
+    if (!isLocallyPlaying) {
+      // Connect exposes the position anchor synchronously. Reading it must
+      // never resume playback on a remote device.
+      const state = SpotifyPlatform.PlayerAPI?._state;
+      const position = state?.positionAsOfTimestamp;
+      const timestamp = state?.timestamp;
+      syncedPosition = Number.isFinite(position) && Number.isFinite(timestamp)
+        ? { StartedSyncAt: timestamp, Position: position }
+        : null;
+      schedule(100);
+      return;
+    }
 
-    const sync = isLocallyPlaying ? getLocalPosition() : getNonLocalPosition();
-
-    sync
-      .then((position: SyncedPosition) => {
-        syncedPosition = position;
-      })
-      // Without this the loop is one rejection away from stopping forever: the
-      // reschedule below lives in the success path, so a single failed poll
-      // would leave syncedPosition frozen with no way to recover.
-      .catch((error: unknown) => {
-        console.error("Sync Position: Poll failed, More Details:", error);
-      })
-      .then(() => {
-        const delay = isLocallyPlaying
-          ? 1 / 60
-          : canSyncNonLocalTimestamp === 0
-            ? 1 / 60
-            : syncTimings[syncTimings.length - canSyncNonLocalTimestamp];
-
-        setTimeout(requestPositionSync, delay * 1000);
-      });
-  } catch (error) {
-    console.error("Sync Position: Fail, More Details:", error);
-    // A synchronous throw (a Platform API not ready or renamed) must not kill
-    // the loop either — retry on a slow cadence instead of hammering.
-    setTimeout(requestPositionSync, 1000);
+    void getLocalPosition().then((position: SyncedPosition | null) => {
+      if (token !== generation) return;
+      if (uri !== SpotifyPlayer.GetUri()) return refreshPositionSync();
+      syncedPosition = position;
+      // The compositor still interpolates every frame. Paused playback only
+      // needs occasional samples for seeks from Spotify's own controls.
+      schedule(Spicetify.Player.isPlaying() ? 1000 / 60 : 200);
+    }).catch(() => {
+      if (generation === token) syncedPosition = null;
+      schedule(1000);
+    });
+  } catch {
+    // Private APIs may be missing during startup or on older clients.
+    syncedPosition = null;
+    schedule(1000);
   }
-};
+}
 
 export default function GetProgress() {
   if (SpotifyPlayer.GetContentType() !== "track") {
@@ -261,14 +257,10 @@ export default function GetProgress() {
   }
 
   if (!syncedPosition) {
-    console.error("Synced Position: Unavailable");
-    if (SpotifyPlayer?._DEPRECATED_?.GetTrackPosition) {
-      // Also added this backup in case, if the "sycedPosition" is unavailable, but the "_DEPRECATED_" version is available
-      console.warn("Synced Position: Skip, Using DEPRECATED Version");
-      return SpotifyPlayer._DEPRECATED_.GetTrackPosition();
-    }
-    console.warn("Synced Position: Skip, Returning 0");
-    return 0;
+    return normalizeProgress(
+      getLyricsPlaybackClockPosition(Spicetify.Player.getProgress(), $playbackOffset.get()),
+      Spicetify.Player.isPlaying()
+    );
   }
 
   const { StartedSyncAt, Position } = syncedPosition;
@@ -304,7 +296,7 @@ export function GetRawProgress(): number {
   }
 
   if (!syncedPosition) {
-    const fallback = _DEPRECATED___GetProgress();
+    const fallback = Spicetify.Player.getProgress();
     return clampToTrack(typeof fallback === "number" ? fallback : 0);
   }
 

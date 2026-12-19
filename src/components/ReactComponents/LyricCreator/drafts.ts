@@ -195,12 +195,33 @@ export async function listCreatorDrafts(): Promise<CreatorDraftRecord[]> {
   );
 }
 
+/** The Creator toolbar only needs a count. Avoid cloning all the saved words
+ * and timing data into memory until someone actually opens the library. */
+export async function countCreatorDrafts(): Promise<number> {
+  return (await dbPromise).count(ObjectStores.CreatorDrafts);
+}
+
+export async function listCreatorDraftSummaries(): Promise<CreatorDraftRecord[]> {
+  // Store only metadata in the open dialog. Opening a draft reads its project
+  // by ID, so keeping a second copy of every project is unnecessary.
+  const records = await (await dbPromise).getAll(ObjectStores.CreatorDrafts);
+  return records.map(record => ({ ...record, song: songSnapshotForRecord(record), project: undefined }));
+}
+
 /** Update artwork only, keeping draft edits and their saved ordering untouched. */
-export async function persistCreatorDraftArtwork(uri: string, coverUrl: string): Promise<void> {
+export async function persistCreatorDraftArtwork(
+  uri: string,
+  coverUrl: string,
+  draftIds?: readonly string[]
+): Promise<void> {
   const normalized = normalizeCreatorArtworkUrl(coverUrl);
   if (!uri || !normalized) return;
   const transaction = (await dbPromise).transaction(ObjectStores.CreatorDrafts, "readwrite");
-  for (const record of await transaction.store.getAll()) {
+  const records = draftIds
+    ? await Promise.all(draftIds.map(id => transaction.store.get(id)))
+    : await transaction.store.getAll();
+  for (const record of records) {
+    if (!record) continue;
     const song = songSnapshotForRecord(record);
     if (song.uri !== uri || song.coverUrl === normalized) continue;
     await transaction.store.put({ ...record, song: { ...song, coverUrl: normalized } });

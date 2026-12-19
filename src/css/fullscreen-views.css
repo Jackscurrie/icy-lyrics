@@ -1,5 +1,5 @@
 /* Four bounded fullscreen views. Imported by Fullscreen.ts after the shared
-   renderer styles so these overrides remain isolated from NPV and PiP. */
+   renderer styles so these overrides remain isolated from NPV. */
 
 #IcyLyricsPage.Fullscreen .ContentBox > .ViewControls {
   height: 48px !important;
@@ -16,8 +16,6 @@
 
 #IcyLyricsPage.IcyRenderer.Fullscreen.FullscreenView--mixed .ContentBox > .ViewControls {
   left: calc(var(--NowBarLeftSpacing) + var(--NowBarWidth) * 0.5) !important;
-  opacity: 0.82 !important;
-  pointer-events: auto;
   top: max(12px, calc(50cqh - var(--NowBarWidth) * 0.625 - 58px)) !important;
   visibility: visible;
 }
@@ -30,11 +28,34 @@
   left: calc(100cqw - var(--NowBarLeftSpacing) - var(--NowBarWidth) * 0.5) !important;
 }
 
-#IcyLyricsPage.IcyRenderer.Fullscreen.FullscreenView--mixed .ContentBox > .ViewControls:hover,
+/* Don't let invisible buttons eat artwork clicks. Tab focus can still reveal them. */
+#IcyLyricsPage.IcyRenderer.Fullscreen.FullscreenView--mixed.FullscreenPointerActive
+  .ContentBox > .ViewControls {
+  opacity: 0.82 !important;
+  pointer-events: auto;
+}
+
+#IcyLyricsPage.IcyRenderer.Fullscreen.FullscreenView--mixed.FullscreenPointerActive
+  .ContentBox > .ViewControls:hover,
 #IcyLyricsPage.IcyRenderer.Fullscreen.FullscreenView--mixed
-  .ContentBox
-  > .ViewControls:focus-within {
+  .ContentBox > .ViewControls:has(:focus-visible) {
   opacity: 1 !important;
+  pointer-events: auto;
+}
+
+#IcyLyricsPage.Fullscreen .NowBar .Header .MediaBox:is(:hover, .ControlsDragging) {
+  --ArtworkBrightness: 0.55;
+  --ControlsOpacity: 0.985;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #IcyLyricsPage.Fullscreen .NowBar .MediaBox .MediaContent {
+    transition: opacity 200ms ease-out;
+  }
+
+  #IcyLyricsPage.Fullscreen .NowBar .MediaBox .MediaImageContainer {
+    transition: filter 200ms ease-out;
+  }
 }
 
 #IcyLyricsPage .FullscreenViewToolbar {

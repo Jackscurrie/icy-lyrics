@@ -1,9 +1,6 @@
 // deno-lint-ignore-file no-async-promise-executor no-explicit-any
 import { RetrievePackage } from "../ImportPackage.ts";
 
-RetrievePackage("Kuromoji", "1.0.0", "js")
-  .catch(() => {});
-
 let Analyzer: any;
 export const init = async (): Promise<void> => {
   if (Analyzer !== undefined) {
@@ -14,8 +11,10 @@ export const init = async (): Promise<void> => {
   if (typeof window === "undefined") {
     throw new Error("Kuromoji requires a browser window");
   }
-  while (!(window as any).kuromoji) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  // The script registers the builder as it evaluates. A blocked or broken
+  // module must not leave a 50ms polling loop running for the whole session.
+  if (typeof (window as any).kuromoji?.builder !== "function") {
+    throw new Error("Kuromoji could not initialize its dictionary builder.");
   }
 
   await new Promise<void>((resolve, reject) => {

@@ -1,12 +1,9 @@
 import { isDev } from "../../components/Global/Defaults.ts";
 import Global from "../../components/Global/Global.ts";
-import Platform from "../../components/Global/Platform.ts";
 import { SpotifyPlayer } from "../../components/Global/SpotifyPlayer.ts";
 import PageView, { PageContainer } from "../../components/Pages/PageView.ts";
 import { isCreatorPreviewActive } from "../../components/ReactComponents/LyricCreator/previewOwnership.ts";
 import { GetExpireStore } from "../../modules/Store.ts";
-import { lookupIcyLyricsDatabase } from "../API/IcyLyricsDatabase.ts";
-import { Query } from "../API/Query.ts";
 import Logger from "../Logger.ts";
 import {
   $currentLyricsData,
@@ -15,10 +12,8 @@ import {
   $useLocalTtmlLyrics,
 } from "../stores.ts";
 import { LyricsQueueRetry } from "./LyricsQueueRetry.ts";
-import { lyricsFromIcyDatabaseLookup } from "./IcyLyricsDatabase.ts";
 import { LocalLyricsManager } from "./manager/index.ts";
-import { decodeLyricsPayload } from "./payload.ts";
-import { ProcessLyrics } from "./ProcessLyrics.ts";
+import { automaticIcyLyrics, automaticRemoteLyrics } from "./remoteLyrics.ts";
 import { LyricsRequestGeneration, type LyricsRequestToken } from "./requestGeneration.ts";
 import {
   ResolutionCoordinator,
@@ -80,9 +75,20 @@ export function invalidateLyricsRequests(nextUri: string | null = null): number 
   for (const controller of activeRequestControllers.values()) controller.abort();
   activeRequestControllers.clear();
   lyricsResolutionCoordinator.invalidateInFlight();
+  HideLoaderContainer();
   const generation = requestGuard.invalidate(nextUri);
   $currentlyFetching.set(false);
   return generation;
+}
+
+export function forgetRemoteLyrics(uri?: string): void {
+  if (uri) {
+    lyricsResolutionCoordinator.forget(uri);
+    icyDatabaseLyricsByUri.delete(uri);
+  } else {
+    lyricsResolutionCoordinator.forgetAll();
+    icyDatabaseLyricsByUri.clear();
+  }
 }
 
 export function getLyricsRequestGeneration(): number {
@@ -115,9 +121,10 @@ function setRomanizationClass(hasTransliterations: boolean | undefined): void {
   PageContainer?.classList.toggle("Lyrics_RomanizationAvailable", hasTransliterations === true);
 }
 
-function presentLyrics(lyricsData: any, token: LyricsRequestToken): boolean {
+function presentLyrics(lyricsData: any, token: LyricsRequestToken, intent: ResolutionIntent): boolean {
   if (!isCurrentRequest(token)) return false;
-  LyricsQueueRetry.NotifyResolved(lyricsData?.uri);
+  // A successful retry must still be applied by the queue's active tick.
+  if (intent !== "queue-retry") LyricsQueueRetry.NotifyResolved(lyricsData?.uri);
   setRomanizationClass(lyricsData?.HasTransliterations);
   HideLoaderContainer();
   $currentLyricsType.set(lyricsData.Type);
@@ -148,10 +155,7 @@ async function fetchLyricsInternal(
   if (isCreatorPreviewActive()) return null;
   if (SpotifyPlayer.GetUri() !== uri) return null;
   const intent = options.intent ?? "ensure";
-  if (intent === "refresh") {
-    lyricsResolutionCoordinator.forget(uri);
-    icyDatabaseLyricsByUri.delete(uri);
-  }
+  if (intent === "refresh") forgetRemoteLyrics(uri);
   const token = beginRequest(uri);
   lyricsLogger.debug("Fetch requested", { uri, generation: token.generation });
 
@@ -183,10 +187,11 @@ async function fetchLyricsInternal(
       localLyrics.uri = uri;
       localLyrics.source = "ldb";
       $currentLyricsData.set(JSON.stringify(localLyrics));
-      if (!presentLyrics(localLyrics, token)) return null;
+      if (!presentLyrics(localLyrics, token, intent)) return null;
       return [localLyrics, 200];
     }
   } catch (error) {
+    if (!isCurrentRequest(token)) return null;
     lyricsLogger.error("Local TTML lookup failed; continuing with remote lyrics", error);
   }
 
@@ -196,14 +201,16 @@ async function fetchLyricsInternal(
       if (savedLyricsData.startsWith("NO_LYRICS:")) {
         const savedUri = savedLyricsData.slice("NO_LYRICS:".length);
         if (savedUri === uri) return result("lyrics-not-found", 404, token);
-      } else {
+      } else if (savedLyricsData.includes(JSON.stringify(uri))) {
+        // Most song changes still have the previous track's large JSON blob.
+        // Only parse plausible matches, then verify the exact root URI.
         const lyricsData = normalizeLyricsSchema(JSON.parse(savedLyricsData));
         if (isSpicyUpdateSentinel(lyricsData)) {
           $currentLyricsData.set("");
         } else {
           const localDisabled = lyricsData?.source === "ldb" && !$useLocalTtmlLyrics.get();
           if (lyricsData?.uri === uri && !localDisabled) {
-            if (!presentLyrics(lyricsData, token)) return null;
+            if (!presentLyrics(lyricsData, token, intent)) return null;
             return [lyricsData, 200];
           }
         }
@@ -215,47 +222,54 @@ async function fetchLyricsInternal(
 
   if (uri.startsWith("spotify:local:")) return result("local-track", 400, token);
 
+  const sessionResult = lyricsResolutionCoordinator.getSettled(uri);
+  if (sessionResult && isLyricsObject(sessionResult[0])) {
+    const [lyrics, status] = sessionResult;
+    // Local records always resolve above. Never resurrect deleted TTML from a
+    // previous render. Remote results are already normalized and URI-scoped.
+    if (lyrics.source !== "ldb") {
+      $currentLyricsData.set(JSON.stringify(lyrics));
+      if (!presentLyrics(lyrics, token, intent)) return null;
+      return [{ ...lyrics, fromCache: true }, status];
+    }
+    lyricsResolutionCoordinator.forget(uri);
+  }
+
   try {
     let cacheKey = uri;
     let cached = await LyricsStore.GetItem(cacheKey);
+    if (!isCurrentRequest(token)) return null;
     if (!cached && trackId) {
       // One-time compatibility read for the 5.x ID-keyed cache.
       cacheKey = trackId;
       cached = await LyricsStore.GetItem(cacheKey);
+      if (!isCurrentRequest(token)) return null;
       if (cached) await LyricsStore.SetItem(uri, cached);
     }
     if (!isCurrentRequest(token)) return null;
     if (isSpicyUpdateSentinel(cached)) {
       await LyricsStore.RemoveItem(cacheKey);
       if (cacheKey !== uri) await LyricsStore.RemoveItem(uri);
+      if (!isCurrentRequest(token)) return null;
       cached = undefined;
     }
     if (cached === "NO_LYRICS") return result("lyrics-not-found", 404, token);
     if (isLyricsObject(cached)) {
       const lyricsFromCache = normalizeLyricsSchema({ ...cached, uri });
       $currentLyricsData.set(JSON.stringify(lyricsFromCache));
-      if (!presentLyrics(lyricsFromCache, token)) return null;
+      if (!presentLyrics(lyricsFromCache, token, intent)) return null;
       return [{ ...lyricsFromCache, fromCache: true }, 200];
     }
   } catch (error) {
+    if (!isCurrentRequest(token)) return null;
     lyricsCacheLogger.warn("Ignoring unreadable lyrics cache entry", error);
   }
 
-  const sessionResult = lyricsResolutionCoordinator.getSettled(uri);
-  if (sessionResult && !(intent === "queue-retry" && isQueuedResult(sessionResult))) {
-    const [descriptor, status] = sessionResult;
-    if (isLyricsObject(descriptor)) {
-      const lyricsFromSession = normalizeLyricsSchema(structuredClone(descriptor));
-      const localDisabled = lyricsFromSession.source === "ldb" && !$useLocalTtmlLyrics.get();
-      if (!localDisabled) {
-        lyricsFromSession.uri = uri;
-        $currentLyricsData.set(JSON.stringify(lyricsFromSession));
-        if (!presentLyrics(lyricsFromSession, token)) return null;
-        return [{ ...lyricsFromSession, fromCache: true }, status];
-      }
-      lyricsResolutionCoordinator.forget(uri);
-    } else {
-      return result(descriptor, status, token);
+  if (sessionResult && typeof sessionResult[0] === "string") {
+    if (!isQueuedResult(sessionResult)) return result(sessionResult[0], sessionResult[1], token);
+    if (intent !== "queue-retry") {
+      LyricsQueueRetry.HandleQueued(uri);
+      return result("lyrics-queued", 503, token);
     }
   }
 
@@ -267,14 +281,9 @@ async function fetchLyricsInternal(
     if (icyDatabaseLyricsByUri.has(uri)) {
       icyLyrics = icyDatabaseLyricsByUri.get(uri) ?? null;
     } else {
-      const icyLookup = await lookupIcyLyricsDatabase(uri, {
-        signal: requestSignal(token),
-      });
+      const { lookup: icyLookup, lyrics } = await automaticIcyLyrics.run(uri, requestSignal(token));
       if (!isCurrentRequest(token)) return null;
-      icyLyrics = await lyricsFromIcyDatabaseLookup(icyLookup, uri, {
-        signal: requestSignal(token),
-      });
-      if (!isCurrentRequest(token)) return null;
+      icyLyrics = lyrics;
       setBounded(icyDatabaseLyricsByUri, uri, icyLyrics);
 
       if (icyLookup.kind === "rate-limited") {
@@ -297,9 +306,7 @@ async function fetchLyricsInternal(
     }
 
     if (icyLyrics) {
-      const lyrics = normalizeLyricsSchema(structuredClone(icyLyrics));
-      lyrics.uri = uri;
-      lyrics.source = "icy";
+      const lyrics = icyLyrics;
       $currentLyricsData.set(JSON.stringify(lyrics));
       try {
         await LyricsStore.SetItem(uri, lyrics);
@@ -307,7 +314,7 @@ async function fetchLyricsInternal(
         lyricsCacheLogger.warn("Could not save Icy database lyrics cache", error);
       }
       if (!isCurrentRequest(token)) return null;
-      if (!presentLyrics(lyrics, token)) return null;
+      if (!presentLyrics(lyrics, token, intent)) return null;
       return [{ ...lyrics, fromCache: false }, 200];
     }
   } catch (error) {
@@ -317,28 +324,14 @@ async function fetchLyricsInternal(
   }
 
   try {
-    const accessToken = await Platform.GetSpotifyAccessToken();
+    const { status, lyrics } = await automaticRemoteLyrics.run(uri, requestSignal(token));
     if (!isCurrentRequest(token)) return null;
 
-    const queries = await Query(
-      [
-        {
-          operation: "lyrics",
-          variables: { id: trackId, auth: "SpicyLyrics-WebAuth" },
-        },
-      ],
-      { "SpicyLyrics-WebAuth": `Bearer ${accessToken}` },
-      { signal: requestSignal(token) }
-    );
-    if (!isCurrentRequest(token)) return null;
-
-    const lyricsQuery = queries.get("0");
-    if (!lyricsQuery) {
+    if (status === undefined) {
       HideLoaderContainer();
       return result("lyrics-not-found", 404, token);
     }
 
-    const status = lyricsQuery.httpStatus;
     if (status === 503) {
       finishRequest(token);
       LyricsQueueRetry.HandleQueued(uri);
@@ -347,6 +340,7 @@ async function fetchLyricsInternal(
 
     if (status !== 200) {
       HideLoaderContainer();
+      if (status === 426) return result("icy-update-required", 426, token);
       if (status === 404) {
         await LyricsStore.SetItem(uri, "NO_LYRICS");
         if (!isCurrentRequest(token)) return null;
@@ -355,23 +349,10 @@ async function fetchLyricsInternal(
       return result("status-not-200", status, token);
     }
 
-    const lyrics = await decodeLyricsPayload(lyricsQuery.data, {
-      signal: requestSignal(token),
-    });
-    if (!isCurrentRequest(token)) return null;
     if (!lyrics) {
       HideLoaderContainer();
       return result("lyrics-not-found", 404, token);
     }
-    if (isSpicyUpdateSentinel(lyrics)) {
-      HideLoaderContainer();
-      return result("icy-update-required", 426, token);
-    }
-
-    await ProcessLyrics(lyrics);
-    if (!isCurrentRequest(token)) return null;
-
-    lyrics.uri = uri;
     $currentLyricsData.set(JSON.stringify(lyrics));
     try {
       await LyricsStore.SetItem(uri, lyrics);
@@ -380,7 +361,7 @@ async function fetchLyricsInternal(
     }
     if (!isCurrentRequest(token)) return null;
 
-    if (!presentLyrics(lyrics, token)) return null;
+    if (!presentLyrics(lyrics, token, intent)) return null;
     return [{ ...lyrics, fromCache: false }, 200];
   } catch (error) {
     if (!isCurrentRequest(token)) return null;

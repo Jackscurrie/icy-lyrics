@@ -13,6 +13,15 @@ const track = {
 };
 
 describe("Lyric Creator draft playback restoration", () => {
+  it("does not start stale playback when a different draft is chosen mid-lookup", async () => {
+    const controller = new AbortController();
+    const resolveTrack = vi.fn().mockResolvedValue(track);
+    const playUri = vi.fn();
+    const lookup = restoreCreatorDraftPlayback(TRACK_URI, { resolveTrack, playUri, signal: controller.signal });
+    controller.abort();
+    await expect(lookup).resolves.toEqual({ track: null, warning: null });
+    expect(playUri).not.toHaveBeenCalled();
+  });
   it("loads and plays the saved Spotify track before returning its timing context", async () => {
     const resolveTrack = vi.fn().mockResolvedValue(track);
     const playUri = vi.fn().mockResolvedValue(undefined);

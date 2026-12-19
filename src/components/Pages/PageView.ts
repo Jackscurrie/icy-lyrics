@@ -8,6 +8,7 @@ import ApplyLyrics, {
 } from "../../utils/Lyrics/Global/Applyer.ts";
 import {
   addLinesEvListener,
+  ClearLyricsContentArrays,
   isRomanized,
   removeLinesEvListener,
   setRomanizedStatus,
@@ -17,7 +18,10 @@ import {
   InitializeScrollEvents,
   ResetLastLine,
 } from "../../utils/Scrolling/ScrollToActiveLine.ts";
-import { ScrollSimplebar } from "../../utils/Scrolling/Simplebar/ScrollSimplebar.ts";
+import {
+  ClearScrollSimplebar,
+  ScrollSimplebar,
+} from "../../utils/Scrolling/Simplebar/ScrollSimplebar.ts";
 import ApplyDynamicBackground, { KawarpMap } from "../DynamicBG/dynamicBackground.ts";
 import {
   $currentLyricsData,
@@ -46,20 +50,16 @@ import Fullscreen, {
 import {
   NowBarObj,
   NowBar_SwapSides,
-  Session_NowBar_SetSide,
   Session_OpenNowBar,
   ToggleNowBar,
-  OpenNowBar,
 } from "../Utils/NowBar.ts";
 import TransferElement from "../Utils/TransferElement.ts";
-import { IsPIP, _IsPIP_after, ClosePopupLyrics } from "../Utils/PopupLyrics.ts";
 import { NPVCardOwnsPage, DeRenderNPVCard } from "../Utils/NPVLyrics.ts";
 import { isCreatorPreviewActive } from "../ReactComponents/LyricCreator/previewOwnership.ts";
 import { OpenLyricsDBPanel } from "../../utils/openLyricsDBPanel.tsx";
 import { openSettingsPanel } from "../../utils/settings.ts";
 import Logger from "../../utils/Logger.ts";
 import { ApplyExperimentClasses, onExperimentChange } from "../../utils/experiments.ts";
-import { triggerRemeasureLV } from "../../utils/Lyrics/LyricsVirtualizer.ts";
 import { FULLSCREEN_VIEW_TOOLBAR_HTML } from "../../utils/FullscreenViewNavigation.ts";
 import { requireConnectedPageHost, resolveSpotifyPageHost } from "../../utils/SpotifyPageHost.ts";
 
@@ -73,6 +73,8 @@ interface TippyInstance {
 
 export const Tooltips: {
   Close: TippyInstance | null;
+  CompactModeToggle: TippyInstance | null;
+  RomanizationToggle: TippyInstance | null;
   NowBarToggle: TippyInstance | null;
   FullscreenToggle: TippyInstance | null;
   CinemaView: TippyInstance | null;
@@ -81,6 +83,8 @@ export const Tooltips: {
   Settings: TippyInstance | null;
 } = {
   Close: null,
+  CompactModeToggle: null,
+  RomanizationToggle: null,
   NowBarToggle: null,
   FullscreenToggle: null,
   CinemaView: null,
@@ -102,15 +106,25 @@ export const GetPageRoot = () => resolveSpotifyPageHost();
 let PageResizeListener: ResizeObserver | null = null;
 export let PageContainer: HTMLElement | null = null;
 export let IsCardMode = false;
+let pendingPageDestroy: Promise<void> | null = null;
+
+async function resolvePageLyrics(page: HTMLElement, uri: string, toggleRomanization = false) {
+  const lyrics = await fetchLyrics(uri);
+  // The same song can remount under another owner (card, route, creator).
+  if (!lyrics || PageContainer !== page || SpotifyPlayer.GetUri() !== uri || isCreatorPreviewActive()) {
+    return;
+  }
+  if (toggleRomanization) setRomanizedStatus(!isRomanized);
+  await ApplyLyrics(lyrics);
+  if (toggleRomanization && PageContainer === page) AppendViewControls();
+}
 
 async function OpenPage(
   AppendTo: HTMLElement | undefined = undefined,
   options?: { cardMode?: boolean; previewMode?: boolean } | boolean
 ) {
-
-  if (_IsPIP_after) {
-    await ClosePopupLyrics();
-    // After closing, open again with the same arguments
+  if (pendingPageDestroy) {
+    await pendingPageDestroy;
     return OpenPage(AppendTo, options);
   }
 
@@ -235,7 +249,7 @@ async function OpenPage(
     elem.classList.add("NoLineHoverBackground");
   }
 
-  // Gates the raised .PlaybackControls / tightened .Heart offsets that make room for
+  // Gates the raised .PlaybackControls offsets that make room for
   // the volume band — without it, turning the setting off would leave a gap.
   if ($showVolumeSlider.get()) {
     elem.classList.add("ShowVolumeSlider");
@@ -268,34 +282,27 @@ async function OpenPage(
       if (LyricsQueueRetry.IsRetryingFor(currentUri)) {
         ShowQueueLoader();
       }
-      fetchLyrics(currentUri).then(ApplyLyrics);
+      void resolvePageLyrics(elem, currentUri);
     }
   }
 
   if (!IsCardMode && !isPreviewMode) {
-    Session_OpenNowBar();
-
-    /* const ArtworkButton = document.querySelector<HTMLElement>("#IcyLyricsPage .ContentBox .NowBar .Header .Artwork");
-
-      ArtworkButton.addEventListener("click", () => {
-          NowBar_SwapSides();
-      }) */
-
-    Session_NowBar_SetSide();
-
-    AppendViewControls();
-
+    // DisableCompactMode restores the saved side. Session_OpenNowBar renders
+    // the controls once with that final state, including the side toggle.
     DisableCompactMode();
+    Session_OpenNowBar();
   } else if (IsCompactMode()) {
-    // A previous PiP/fullscreen open left the module flag set; the card page
+    // A previous fullscreen open left the module flag set; the card page
     // never enables compact mode, and a stale flag makes ScrollToActiveLine
     // pin the active line to the top instead of centering it.
     DisableCompactMode();
   }
 
   PageResizeListener = new ResizeObserver(() => {
-    if (!Fullscreen.IsOpen || !Fullscreen.CinemaViewOpen) return;
+    if (PageContainer !== elem || !Fullscreen.IsOpen || !Fullscreen.CinemaViewOpen) return;
+    const wasCompact = IsCompactMode();
     Compactify(elem);
+    if (wasCompact !== IsCompactMode()) AppendViewControls();
   });
 
   PageResizeListener.observe(elem);
@@ -313,12 +320,6 @@ async function OpenPage(
 
   $lyricsContainerExists.set(true);
   PageView.IsOpened = true;
-
-  if (IsPIP) {
-    elem?.classList.add("ForcedCompactMode");
-    OpenNowBar(true);
-    EnableCompactMode();
-  }
 
   PageContainer = elem;
 
@@ -345,6 +346,7 @@ export function Compactify(Element: HTMLElement | undefined = undefined) {
   const elem = Element ?? PageContainer;
   if (!elem) return;
   if (isSizeReadyToBeCompacted()) {
+    if (elem.classList.contains("CompactifyEnabledCompactMode") && IsCompactMode()) return;
     elem.classList.add("CompactifyEnabledCompactMode");
     EnableCompactMode();
   } else {
@@ -355,23 +357,32 @@ export function Compactify(Element: HTMLElement | undefined = undefined) {
   }
 }
 
-async function DestroyPage() {
+function DestroyPage(): Promise<void> {
+  if (pendingPageDestroy) return pendingPageDestroy;
+  if (!PageView.IsOpened) return Promise.resolve();
+  pendingPageDestroy = destroyOwnedPage().finally(() => { pendingPageDestroy = null; });
+  return pendingPageDestroy;
+}
+
+async function destroyOwnedPage() {
   if (!PageView.IsOpened) return;
   pageLogger.debug("Destroying page");
 
   cleanupApplyLyricsAbortController();
 
-  if (Fullscreen.IsOpen) await Fullscreen.Close();
+  if (Fullscreen.IsOpen || Fullscreen.IsClosing) await Fullscreen.Close();
   if (!PageContainer) return;
 
-  KawarpMap.get("lpagebg")?.dispose();
   KawarpMap.delete("lpagebg");
   ResetLastLine();
   CleanupScrollEvents();
   PageResizeListener?.disconnect(); // Disconnect the observer
+  PageResizeListener = null;
   PageView.IsOpened = false;
   $lyricsContainerExists.set(false);
   DestroyAllLyricsContainers();
+  ClearLyricsContentArrays();
+  LyricsApplied = false;
 
   const legacyPage = document.querySelector<HTMLElement>(
     ".main-view-container .os-host"
@@ -382,10 +393,8 @@ async function DestroyPage() {
 
   PageContainer?.remove();
   removeLinesEvListener();
-  Object.values(Tooltips).forEach((a) => {
-    a?.destroy();
-  });
-  ScrollSimplebar?.unMount();
+  clearViewTooltips();
+  ClearScrollSimplebar();
   IsCardMode = false;
   Global.Event.evoke("page:destroy", null);
   PageView.IsTippyCapable = true;
@@ -409,41 +418,48 @@ Global.Event.listen("lyrics:apply", ({ Type }: { Type: string }) => {
     LyricsApplied = true;
   }
 
-  setTimeout(() => triggerRemeasureLV(), 1000);
-  setTimeout(() => triggerRemeasureLV(), 1500);
+  // The virtualizer's observer and drift watchdog own late layout changes.
 });
 
-function AppendViewControls(ReAppend: boolean = false) {
+function clearViewTooltips() {
+  for (const key of Object.keys(Tooltips) as (keyof typeof Tooltips)[]) {
+    Tooltips[key]?.destroy?.();
+    Tooltips[key] = null;
+  }
+}
+
+const renderedControls = new WeakMap<HTMLElement, string>();
+
+function AppendViewControls(_reAppend: boolean = false) {
   if (IsCardMode) return;
   if (!PageContainer) return;
-  controlsLogger.debug("Append view controls");
   const elem = PageContainer.querySelector<HTMLElement>(
     ".ContentBox .ViewControls"
   );
   if (!elem) return;
 
-  // Safely destroy existing tooltips first
-  Object.keys(Tooltips).forEach((key) => {
-    const tippy = Tooltips[key as keyof typeof Tooltips];
-    if (tippy?.destroy && typeof tippy.destroy === "function") {
-      tippy.destroy();
-      Tooltips[key as keyof typeof Tooltips] = null;
-    }
-  });
-
-  if (ReAppend) elem.innerHTML = "";
   const isNoLyrics =
     $currentLyricsData.get() === `NO_LYRICS:${SpotifyPlayer.GetUri()}`;
   const isTTMLMakerMode = $ttmlMakerMode.get();
+  // Opening the page, entering fullscreen and resolving cached lyrics can
+  // request the same overlay several times in one task. Preserve button focus,
+  // listeners and tooltips while the actual controls are unchanged.
+  const signature = [
+    Fullscreen.CurrentHost, IsCompactMode(), isRomanized,
+    NowBarObj.Open, isNoLyrics && Fullscreen.IsOpen, isTTMLMakerMode,
+  ].join("|");
+  if (renderedControls.get(elem) === signature && elem.querySelector("#Close")) return;
+  controlsLogger.debug("Append view controls");
+  clearViewTooltips();
   elem.innerHTML = `
         ${
           Fullscreen.IsOpen || Fullscreen.CinemaViewOpen
             ? ""
-            : IsPIP ? "" : `<button id="CinemaView" class="ViewControl">${Icons.CinemaView}</button>`
+            : `<button id="CinemaView" class="ViewControl">${Icons.CinemaView}</button>`
         }
         ${
           Fullscreen.IsOpen || Fullscreen.CinemaViewOpen
-            ? IsPIP ? "" : `<button id="CompactModeToggle" class="ViewControl">${
+            ? `<button id="CompactModeToggle" class="ViewControl">${
                 IsCompactMode()
                   ? Icons.DisableCompactModeIcon
                   : Icons.EnableCompactModeIcon
@@ -460,21 +476,21 @@ function AppendViewControls(ReAppend: boolean = false) {
         ${
           !Fullscreen.IsOpen &&
           !Fullscreen.CinemaViewOpen
-            ? IsPIP ? "" : `<button id="NowBarToggle" class="ViewControl">${Icons.NowBar}</button>`
+            ? `<button id="NowBarToggle" class="ViewControl">${Icons.NowBar}</button>`
             : ""
         }
         ${
           NowBarObj.Open
-            ? IsPIP ? "" : `<button id="NowBarSideToggle" class="ViewControl">${Icons.NowBarSideSwap}</button>`
+            ? `<button id="NowBarSideToggle" class="ViewControl">${Icons.NowBarSideSwap}</button>`
             : ""
         }
         ${
           Fullscreen.IsOpen
-            ? (IsPIP ? "" : `<button id="FullscreenToggle" class="ViewControl">${
+            ? `<button id="FullscreenToggle" class="ViewControl">${
                 Fullscreen.CinemaViewOpen
                   ? Icons.Fullscreen
                   : Icons.CloseFullscreen
-              }</button>`)
+              }</button>`
             : ""
         }
         ${
@@ -482,7 +498,7 @@ function AppendViewControls(ReAppend: boolean = false) {
             ? `<button id="LyricsManager" class="ViewControl">${Icons.LyricsManager}</button>`
             : ""
         }
-        ${IsPIP ? "" : `<button id="SettingsToggle" class="ViewControl">${Icons.Settings}</button>`}
+        <button id="SettingsToggle" class="ViewControl">${Icons.Settings}</button>
         <button id="Close" class="ViewControl">${Icons.Close}</button>
     `;
 
@@ -493,236 +509,67 @@ function AppendViewControls(ReAppend: boolean = false) {
   if (contentBox && elem.parentElement !== contentBox) {
     TransferElement(elem, contentBox);
   }
-  const targetElem: HTMLElement | null = elem;
+  // Keep click handlers independent of the optional Spotify tooltip API.
+  // Older clients can be missing Tippy entirely.
+  const bind = (
+    key: keyof typeof Tooltips,
+    label: string,
+    onClick: () => void,
+    selector = `#${key}`
+  ) => {
+    const button = elem.querySelector<HTMLButtonElement>(selector);
+    if (!button) return;
+    button.addEventListener("click", onClick);
+    button.setAttribute("aria-label", label);
+    if (typeof Spicetify?.Tippy !== "function") return;
+    try {
+      Tooltips[key] = Spicetify.Tippy(button, { ...Spicetify.TippyProps, content: label });
+    } catch (err) {
+      controlsLogger.warn(`Failed to setup ${key} tooltip`, err);
+    }
+  };
 
-  if (targetElem) {
-    SetupTippy(targetElem);
+  bind("Close", "Close Page", async () => {
+    if (Fullscreen.IsOpen || Fullscreen.IsClosing) await Fullscreen.Close();
+    Session.GoBack();
+  });
+
+  bind("CompactModeToggle", IsCompactMode() ? "Disable Compact Mode" : "Enable Compact Mode", () => {
+    if (!Fullscreen.IsOpen) return;
+    const enable = !IsCompactMode();
+    PageContainer?.classList.toggle("ForcedCompactMode", enable);
+    if (enable) EnableCompactMode();
+    else DisableCompactMode();
+    $forceCompactMode.set(enable);
+    AppendViewControls();
+  });
+
+  bind("RomanizationToggle", isRomanized ? "Disable Romanization" : "Enable Romanization", () => {
+    const uri = SpotifyPlayer.GetUri();
+    if (uri && PageContainer) void resolvePageLyrics(PageContainer, uri, true);
+  });
+
+  bind("NowBarToggle", "NowBar", () => ToggleNowBar());
+  bind("FullscreenToggle", Fullscreen.CinemaViewOpen ? "Fullscreen" : "Cinema View", async () => {
+    const cinema = !Fullscreen.CinemaViewOpen;
+    Fullscreen.CinemaViewOpen = cinema;
+    if (cinema) await ExitFullscreenElement();
+    else await EnterIcyLyricsFullscreen();
+    if (Fullscreen.IsOpen) AppendViewControls();
+  });
+  bind("CinemaView", "Cinema View", () => Fullscreen.Open(true));
+
+  if (!(isNoLyrics && Fullscreen.IsOpen)) {
+    bind("NowBarSideToggle", "Swap NowBar Side", () => NowBar_SwapSides());
   }
+  bind("Settings", "Icy Lyrics Settings", () => openSettingsPanel(), "#SettingsToggle");
+  bind("LyricsManager", "Lyrics Manager", () => {
+    OpenLyricsDBPanel();
+  });
+  renderedControls.set(elem, signature);
 
   // The view toolbar is page-owned and survives ViewControls/NowBar rebuilds.
-  // Re-ensuring here also repairs a page left behind by an older live bundle.
-  if (Fullscreen.IsOpen) {
-    Fullscreen.EnsureViewControls();
-  }
-
-  function SetupTippy(elem: HTMLElement) {
-    // If in PIP mode, do not create any Tippy tooltips, but still wire up click handlers
-    const isPip = IsPIP;
-
-    const closeButton = elem.querySelector("#Close");
-    if (closeButton) {
-      try {
-        if (!isPip) {
-          Tooltips.Close = Spicetify.Tippy(closeButton, {
-            ...Spicetify.TippyProps,
-            content: `Close Page`,
-          });
-        }
-        closeButton.addEventListener("click", async () => {
-          if (IsPIP) {
-            await ClosePopupLyrics();
-            globalThis.focus();
-            return;
-          }
-
-          if (Fullscreen.IsOpen) {
-            await Fullscreen.Close();
-          }
-
-          Session.GoBack();
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Close tooltip", err);
-      }
-    }
-
-    const compactModeToggle = elem.querySelector("#CompactModeToggle");
-    if (compactModeToggle) {
-      try {
-        if (!isPip) {
-          Tooltips.Close = Spicetify.Tippy(compactModeToggle, {
-            ...Spicetify.TippyProps,
-            content: `${
-              IsCompactMode() ? "Disable Compact Mode" : "Enable Compact Mode"
-            }`,
-          });
-        }
-        compactModeToggle.addEventListener("click", () => {
-          // Use PageContainer instead of document.querySelector
-          const IcyLyricsPage = PageContainer;
-          if (Fullscreen.IsOpen || Fullscreen.CinemaViewOpen) {
-            if (IsCompactMode()) {
-              IcyLyricsPage?.classList.remove("ForcedCompactMode");
-              DisableCompactMode();
-              $forceCompactMode.set(false);
-            } else {
-              IcyLyricsPage?.classList.add("ForcedCompactMode");
-              EnableCompactMode();
-              $forceCompactMode.set(true);
-            }
-
-            setTimeout(() => {
-              AppendViewControls(true);
-            }, 65);
-          }
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Compact Mode tooltip", err);
-      }
-    }
-
-    const romanizationToggle = elem.querySelector("#RomanizationToggle");
-    if (romanizationToggle) {
-      try {
-        if (!isPip) {
-          Tooltips.Close = Spicetify.Tippy(romanizationToggle, {
-            ...Spicetify.TippyProps,
-            content: isRomanized ? `Disable Romanization` : `Enable Romanization`,
-          });
-        }
-        romanizationToggle.addEventListener("click", async () => {
-          const songUri = SpotifyPlayer.GetUri();
-          if (!songUri) return;
-          PageContainer?.querySelector(
-            ".LyricsContainer .LyricsContent"
-          )?.classList.add("HiddenTransitioned");
-          const lyrics = await fetchLyrics(songUri);
-
-          setRomanizedStatus(!isRomanized);
-
-          ApplyLyrics(lyrics);
-
-          setTimeout(() => {
-            AppendViewControls();
-            PageContainer?.querySelector(
-              ".LyricsContainer .LyricsContent"
-            )?.classList.remove("HiddenTransitioned");
-          }, 45);
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Romanization tooltip", err);
-      }
-    }
-
-    if (!Fullscreen.IsOpen && !Fullscreen.CinemaViewOpen) {
-      const nowBarButton = elem.querySelector("#NowBarToggle");
-      if (nowBarButton) {
-        try {
-          if (!isPip) {
-            Tooltips.NowBarToggle = Spicetify.Tippy(nowBarButton, {
-              ...Spicetify.TippyProps,
-              content: `NowBar`,
-            });
-          }
-          nowBarButton.addEventListener("click", () => ToggleNowBar());
-        } catch (err) {
-          controlsLogger.warn("Failed to setup NowBar tooltip", err);
-        }
-      }
-
-    }
-
-    const fullscreenBtn = elem.querySelector("#FullscreenToggle");
-    if (fullscreenBtn) {
-      try {
-        if (!isPip) {
-          Tooltips.FullscreenToggle = Spicetify.Tippy(fullscreenBtn, {
-            ...Spicetify.TippyProps,
-            content: `${
-              Fullscreen.CinemaViewOpen ? "Fullscreen" : "Cinema View"
-            }`,
-          });
-        }
-        fullscreenBtn.addEventListener("click", async () => {
-          // If we're in cinema view, go to full fullscreen
-          if (Fullscreen.CinemaViewOpen) {
-            Fullscreen.CinemaViewOpen = false;
-            await EnterIcyLyricsFullscreen();
-            PageView.AppendViewControls(true);
-          } else {
-            Fullscreen.CinemaViewOpen = true;
-            await ExitFullscreenElement();
-            PageView.AppendViewControls(true);
-          }
-          setTimeout(Compactify, 250);
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Fullscreen tooltip", err);
-      }
-    }
-
-    const cinemaViewBtn = elem.querySelector("#CinemaView");
-    if (cinemaViewBtn && !Fullscreen.IsOpen) {
-      try {
-        if (!isPip) {
-          Tooltips.CinemaView = Spicetify.Tippy(cinemaViewBtn, {
-            ...Spicetify.TippyProps,
-            content: `Cinema View`,
-          });
-        }
-        cinemaViewBtn.addEventListener("click", async () => {
-          Fullscreen.Open(true);
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Cinema View tooltip", err);
-      }
-    }
-
-    const nowBarSideToggleBtn = elem.querySelector("#NowBarSideToggle");
-    if (
-      nowBarSideToggleBtn &&
-      NowBarObj.Open &&
-      !(isNoLyrics && (Fullscreen.IsOpen || Fullscreen.CinemaViewOpen))
-    ) {
-      try {
-        if (!isPip) {
-          Tooltips.NowBarSideToggle = Spicetify.Tippy(nowBarSideToggleBtn, {
-            ...Spicetify.TippyProps,
-            content: `Swap NowBar Side`,
-          });
-        }
-        nowBarSideToggleBtn.addEventListener("click", () => NowBar_SwapSides());
-      } catch (err) {
-        controlsLogger.warn("Failed to setup NowBar Side Toggle tooltip", err);
-      }
-    }
-
-    const settingsButton = elem.querySelector("#SettingsToggle");
-    if (settingsButton && !isPip) {
-      try {
-        Tooltips.Settings = Spicetify.Tippy(settingsButton, {
-          ...Spicetify.TippyProps,
-          content: `Icy Lyrics Settings`,
-        });
-        settingsButton.addEventListener("click", () => {
-          openSettingsPanel();
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Settings tooltip", err);
-      }
-    }
-
-    const lyricsManagerButton = elem.querySelector("#LyricsManager");
-    if (lyricsManagerButton && isTTMLMakerMode) {
-      try {
-        if (!isPip) {
-          Tooltips.LyricsManager = Spicetify.Tippy(lyricsManagerButton, {
-            ...Spicetify.TippyProps,
-            content: `Lyrics Manager`,
-          });
-        }
-        lyricsManagerButton.addEventListener("click", () => {
-          if (IsPIP) {
-            globalThis.focus();
-          }
-
-          OpenLyricsDBPanel();
-        });
-      } catch (err) {
-        controlsLogger.warn("Failed to setup Lyrics Manager tooltip", err);
-      }
-    }
-  }
+  if (Fullscreen.IsOpen) Fullscreen.EnsureViewControls();
 }
 
 // --- Reactive setting subscriptions ---
@@ -733,7 +580,7 @@ $simpleLyricsMode.listen((v) => {
   if (isCreatorPreviewActive()) return;
   const uri = SpotifyPlayer.GetUri();
   $currentLyricsData.set("");
-  if (uri) fetchLyrics(uri).then(ApplyLyrics);
+  if (uri) void resolvePageLyrics(PageContainer, uri);
 });
 
 $minimalLyricsMode.listen((v) => {
@@ -742,7 +589,7 @@ $minimalLyricsMode.listen((v) => {
   if (isCreatorPreviewActive()) return;
   const uri = SpotifyPlayer.GetUri();
   $currentLyricsData.set("");
-  if (uri) fetchLyrics(uri).then(ApplyLyrics);
+  if (uri) void resolvePageLyrics(PageContainer, uri);
 });
 
 // Purely a CSS toggle — no need to re-render the lyrics like the modes above do.

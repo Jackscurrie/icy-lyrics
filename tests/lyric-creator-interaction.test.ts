@@ -128,6 +128,57 @@ describe("Lyric Creator keyboard isolation", () => {
 describe("Lyric Creator live search", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("flushes a pending search on submit and shares in-flight submits", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async (query: string) => [track(query)]);
+    const controller = new CreatorSearchController(search);
+    const callbacks = { onPending: vi.fn(), onResults: vi.fn(), onError: vi.fn() };
+    controller.update("radio", callbacks);
+    expect(search).not.toHaveBeenCalled();
+    controller.searchNow("radio", callbacks);
+    expect(search).toHaveBeenCalledOnce();
+    controller.searchNow("radio ", callbacks);
+    await vi.runAllTimersAsync();
+    expect(search).toHaveBeenCalledOnce();
+    expect(callbacks.onResults).toHaveBeenCalledWith([track("radio")]);
+    expect(callbacks.onPending).toHaveBeenLastCalledWith(false);
+  });
+
+  it("restores recent results immediately on backspace and expires them", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async (query: string) => [track(query)]);
+    const controller = new CreatorSearchController(search);
+    const callbacks = { onPending: vi.fn(), onResults: vi.fn(), onError: vi.fn() };
+    controller.update("radio", callbacks);
+    await vi.advanceTimersByTimeAsync(170);
+    controller.update("radiohead", callbacks);
+    await vi.advanceTimersByTimeAsync(170);
+    controller.update("radio", callbacks);
+    expect(callbacks.onResults).toHaveBeenLastCalledWith([track("radio")]);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    controller.update("radio", callbacks);
+    await vi.advanceTimersByTimeAsync(170);
+    expect(search).toHaveBeenCalledTimes(3);
+  });
+
+  it("never caches failed or empty results", async () => {
+    vi.useFakeTimers();
+    const search = vi.fn(async () => [track("Radiohead")])
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce([]);
+    const controller = new CreatorSearchController(search);
+    const callbacks = { onPending: vi.fn(), onResults: vi.fn(), onError: vi.fn() };
+    for (let i = 0; i < 3; i++) {
+      controller.searchNow("Radiohead", callbacks);
+      await vi.runAllTimersAsync();
+    }
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(callbacks.onError).toHaveBeenCalledOnce();
+    expect(callbacks.onResults).toHaveBeenLastCalledWith([track("Radiohead")]);
+  });
+
   it("debounces input, aborts the old request, and ignores stale completions", async () => {
     vi.useFakeTimers();
     const resolvers = new Map<string, (tracks: CreatorTrack[]) => void>();

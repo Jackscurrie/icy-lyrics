@@ -51,9 +51,6 @@ function legacySource(source: JsonObject): MigrationOutput {
   if (source.rememberLocalTTMLFiles !== undefined) {
     settings.useLocalTtmlLyrics = source.rememberLocalTTMLFiles;
   }
-  if (source.disablePopupLyrics !== undefined) {
-    settings.popupLyricsAllowed = !source.disablePopupLyrics;
-  }
   if (source.hide_npv_bg !== undefined) settings.showNpvDynamicBg = !source.hide_npv_bg;
   const background = staticBackgroundMode(source);
   if (background !== undefined) settings.staticBackgroundMode = background;

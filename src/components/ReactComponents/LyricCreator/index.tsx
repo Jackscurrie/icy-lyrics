@@ -7,13 +7,13 @@ import {
   currentSpotifyTrack,
   getSpotifyTrack,
   loadLyricsForCreator,
-  searchSpotifyTracks,
   type CreatorLyricsSourcePreference,
   type CreatorTrack,
 } from "./data.ts";
 import {
+  countCreatorDrafts,
   groupCreatorDraftsBySong,
-  listCreatorDrafts,
+  listCreatorDraftSummaries,
   loadCreatorDraft,
   removeCreatorDraft,
   saveCreatorDraft,
@@ -67,7 +67,7 @@ import {
   openCreatorFilePicker,
   readCreatorTextFile,
 } from "./fileActions.ts";
-import { CreatorSearchController, creatorSearchKeyResult } from "./searchController.ts";
+import { CreatorSongPicker, type CreatorSongPickerHandle } from "./CreatorSongPicker.tsx";
 import { restoreCreatorDraftPlayback } from "./draftPlayback.ts";
 import { CreatorWorkspaceScrollTracker } from "./workspaceNavigation.ts";
 import { CreatorValidationError, parseCreatorTTML, serializeCreatorTTML } from "./ttml.ts";
@@ -642,16 +642,14 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     DEFAULT_CREATOR_TIMING_OPTIONS
   );
   const [importText, setImportText] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<CreatorTrack[]>([]);
-  const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
-  const [searching, setSearching] = useState(false);
+  const songPickerRef = useRef<CreatorSongPickerHandle>(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
   const [sourcePreference, setSourcePreference] = useState<CreatorLyricsSourcePreference>("auto");
   const [selectedTrack, setSelectedTrack] = useState<CreatorTrack | null>(null);
   const [actionStatus, setActionStatus] = useState("Ready");
   const [validationFocus, setValidationFocus] = useState<{ lineId: string } | null>(null);
   const [draftId, setDraftId] = useState<string | undefined>();
+  const [draftCount, setDraftCount] = useState(0);
   const [drafts, setDrafts] = useState<CreatorDraftRecord[]>([]);
   const [draftLibraryOpen, setDraftLibraryOpen] = useState(false);
   const [localAudioUrl, setLocalAudioUrl] = useState("");
@@ -681,24 +679,23 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
   const pendingAutoTimingAudioRef = useRef(false);
   const audioTaskScopeRef = useRef(new CreatorTaskScope());
   const handoffTaskScopeRef = useRef(new CreatorTaskScope());
-  const lyricsAbortRef = useRef<AbortController | null>(null);
-  const draftOpenRequestRef = useRef(0);
-  const programmaticSearchValueRef = useRef("");
+  const projectLoadScopeRef = useRef(new CreatorTaskScope());
+  const draftListScopeRef = useRef(new CreatorTaskScope());
+  const openingDraftRef = useRef(false);
+  const projectGenerationRef = useRef(0);
+  const projectTrackRef = useRef<CreatorTrack | null>(null);
   const metadataButtonRef = useRef<HTMLButtonElement>(null);
   const metadataNameInputRef = useRef<HTMLInputElement>(null);
   const metadataDialogRef = useRef<HTMLElement>(null);
   const projectRef = useRef(project);
-  const projectCheckpointRef = useRef(creatorProjectCheckpoint(project));
+  const projectCheckpointRef = useRef<string | null>(null);
+  projectCheckpointRef.current ??= creatorProjectCheckpoint(project);
   const targetIndexRef = useRef(targetIndex);
   const timingOptionsRef = useRef(timingOptions);
   const modeRef = useRef(mode);
   const modalOpenRef = useRef(false);
   const togglePlaybackRef = useRef<() => void>(() => undefined);
   const workspaceScrollTrackerRef = useRef(new CreatorWorkspaceScrollTracker());
-  const searchController = useMemo(
-    () => new CreatorSearchController(searchSpotifyTracks, { debounceMs: 260 }),
-    []
-  );
   const playbackClock = useCreatorPlaybackClock(localAudioRef, selectedTrack);
   const durationMs = useCreatorPlaybackDuration(playbackClock);
 
@@ -711,6 +708,7 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
   // Saved/exported timestamps already include any applied offset. Starting or
   // loading a project establishes a fresh baseline rather than applying it twice.
   const replaceProject = (next: CreatorProject) => {
+    projectGenerationRef.current++;
     projectRef.current = next;
     setProject(next);
     const nextOptions = { ...timingOptionsRef.current, offsetMs: 0 };
@@ -729,7 +727,24 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     ? "Wait for the selected song to finish loading."
     : !lucidaTrackUrl ? "Choose a standard Spotify track or enter its Spotify Track ID in Metadata. Local tracks cannot be linked." : undefined;
 
-  const refreshDrafts = async () => setDrafts(await listCreatorDrafts());
+  const refreshDraftCount = () => {
+    void countCreatorDrafts().then(setDraftCount).catch((error) => {
+      console.warn("Icy Lyrics could not count drafts", error);
+    });
+  };
+
+  const openDraftLibrary = async () => {
+    const task = draftListScopeRef.current.begin();
+    try {
+      const summaries = await listCreatorDraftSummaries();
+      if (!task.isCurrent()) return;
+      setDraftCount(summaries.length);
+      setDrafts(summaries);
+      setDraftLibraryOpen(true);
+    } catch {
+      if (task.isCurrent()) toast.error("Could not open the draft library.");
+    }
+  };
 
   const finishNativeDialog = () => {
     nativeDialogReleaseRef.current?.();
@@ -766,7 +781,7 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
 
   useEffect(() => {
     document.body.classList.add("IcyLyricCreatorOpen");
-    void refreshDrafts();
+    refreshDraftCount();
     const ttmlInput = ttmlInputRef.current;
     const audioInput = audioInputRef.current;
     const finishAudioDialog = () => {
@@ -779,58 +794,39 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
       ttmlInput?.removeEventListener("cancel", finishNativeDialog);
       audioInput?.removeEventListener("cancel", finishAudioDialog);
       document.body.classList.remove("IcyLyricCreatorOpen");
-      searchController.cancel();
-      lyricsAbortRef.current?.abort();
+      projectLoadScopeRef.current.cancel();
+      draftListScopeRef.current.cancel();
       audioTaskScopeRef.current.cancel();
       handoffTaskScopeRef.current.cancel();
       finishNativeDialog();
       if (localAudioUrlRef.current) URL.revokeObjectURL(localAudioUrlRef.current);
     };
-  }, [searchController]);
+  }, []);
 
   useEffect(() => {
     localAudioUrlRef.current = localAudioUrl;
   }, [localAudioUrl]);
 
+  const waveformDurationMs = selectedTrack?.durationMs || durationMs;
   useEffect(() => {
     if (localAudioUrl) return;
     const uri = project.uri;
-    let cancelled = false;
-    if (!uri || uri.startsWith("spotify:local:")) {
-      setWaveform(creatorWaveformFromSpotifyAnalysis(null, { durationMs }));
+    if (!uri || uri.startsWith("spotify:local:") || (selectedTrack && selectedTrack.uri !== uri)) {
+      setWaveform(creatorWaveformFromSpotifyAnalysis(null, { durationMs: waveformDurationMs }));
       return;
     }
 
-    void getDynamicAudioAnalysis(uri).then((analysis) => {
-      if (cancelled || localAudioUrlRef.current) return;
+    const controller = new AbortController();
+    void getDynamicAudioAnalysis(uri, controller.signal).then((analysis) => {
+      if (controller.signal.aborted || localAudioUrlRef.current) return;
       setWaveform(
         creatorWaveformFromSpotifyAnalysis(analysis, {
-          durationMs: selectedTrack?.durationMs || durationMs || undefined,
+          durationMs: waveformDurationMs || undefined,
         })
       );
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [durationMs, localAudioUrl, project.uri, selectedTrack?.durationMs]);
-
-  useEffect(() => {
-    if (programmaticSearchValueRef.current === searchQuery) {
-      programmaticSearchValueRef.current = "";
-      return;
-    }
-    searchController.update(searchQuery, {
-      onPending: setSearching,
-      onResults: (results) => {
-        setSearchResults(results);
-        setActiveSearchIndex(results.length ? 0 : -1);
-      },
-      onError: (error) => {
-        setActionStatus(error.message);
-        toast.error(error.message);
-      },
-    });
-  }, [searchController, searchQuery]);
+    return () => controller.abort();
+  }, [localAudioUrl, project.uri, selectedTrack?.uri, waveformDurationMs]);
 
   const getPlaybackPosition = playbackClock.getPosition;
 
@@ -840,33 +836,29 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     options: CreatorTrackLoadOptions = {}
   ) => {
     if (track.uri !== projectRef.current.uri) clearLocalTimingAudio();
-    searchController.cancel();
-    setSearching(false);
-    lyricsAbortRef.current?.abort();
-    const controller = new AbortController();
-    lyricsAbortRef.current = controller;
+    const controller = projectLoadScopeRef.current.begin();
     setSelectedTrack(track);
-    setWorkflowStep(2);
     setLoadingLyrics(true);
-    setSearchResults([]);
-    setActiveSearchIndex(-1);
-    const selectedSearchValue = `${track.name} — ${track.artists.join(", ")}`;
-    programmaticSearchValueRef.current = selectedSearchValue;
-    setSearchQuery(selectedSearchValue);
+    songPickerRef.current?.reset(`${track.name} — ${track.artists.join(", ")}`);
     const requestedSourceLabel = creatorLyricsSourcePreferenceLabel(requestedSource);
     setActionStatus(
       requestedSource === "auto"
         ? `Loading lyrics for ${track.name}…`
         : `Loading ${requestedSourceLabel} lyrics for ${track.name}…`
     );
-    maybeStartCreatorTrackPlayback(
-      track.uri,
-      Boolean(localAudioRef.current?.src),
-      options,
-      (uri) => Spicetify.Player.playUri(uri)
-    );
-
     try {
+      maybeStartCreatorTrackPlayback(
+        track.uri,
+        Boolean(localAudioRef.current?.src),
+        options,
+        async (uri) => {
+          try {
+            await Spicetify.Player.playUri(uri);
+          } catch {
+            if (controller.isCurrent()) toast.error("Spotify could not start playback.");
+          }
+        }
+      );
       const loaded = await loadLyricsForCreator(track.uri, controller.signal, requestedSource);
       if (controller.signal.aborted) return;
       const next = loaded.lyrics
@@ -883,6 +875,7 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
         raw: next.metadata.raw,
       };
       projectCheckpointRef.current = creatorProjectCheckpoint(next);
+      projectTrackRef.current = track;
       replaceProject(next);
       setAutoTimingUndo(null);
       setDraftId(undefined);
@@ -898,7 +891,9 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
             : `${loaded.source.label}. A blank lyric is ready.`
       );
     } catch (error) {
-      if ((error as Error)?.name !== "AbortError") {
+      if (controller.isCurrent() && (error as Error)?.name !== "AbortError") {
+        setSelectedTrack(projectTrackRef.current);
+        setSourcePreference(sourcePreference);
         const message = error instanceof Error ? error.message : "Could not load lyrics.";
         setActionStatus(message);
         toast.error(message);
@@ -908,31 +903,14 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     }
   };
 
-  const runSearch = () => {
-    searchController.searchNow(searchQuery, {
-      onPending: setSearching,
-      onResults: (results) => {
-        setSearchResults(results);
-        setActiveSearchIndex(results.length ? 0 : -1);
-        setActionStatus(
-          results.length
-            ? `${results.length} Spotify result${results.length === 1 ? "" : "s"} found.`
-            : "No matching Spotify tracks found."
-        );
-      },
-      onError: (error) => {
-        setActionStatus(error.message);
-        toast.error(error.message);
-      },
-    });
-  };
-
   const saveDraft = async () => {
+    const generation = projectGenerationRef.current;
     try {
-      const record = await saveCreatorDraft(project, draftId, selectedTrack ?? undefined);
+      const record = await saveCreatorDraft(project, draftId, projectTrackRef.current ?? undefined);
+      refreshDraftCount();
+      if (generation !== projectGenerationRef.current) return;
       projectCheckpointRef.current = creatorProjectCheckpoint(project);
       setDraftId(record.id);
-      await refreshDrafts();
       setActionStatus(`Saved draft “${record.name}”.`);
       toast.success("Lyric Creator draft saved.");
     } catch (error) {
@@ -973,20 +951,19 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
   };
 
   const openTTML = async (file: File) => {
-    searchController.cancel();
-    setSearching(false);
-    lyricsAbortRef.current?.abort();
+    songPickerRef.current?.reset();
+    const task = projectLoadScopeRef.current.begin();
+    setLoadingLyrics(false);
     try {
-      const next = parseCreatorTTML(await readCreatorTextFile(file));
+      const text = await readCreatorTextFile(file);
+      if (!task.isCurrent()) return;
+      const next = parseCreatorTTML(text);
       clearLocalTimingAudio();
+      projectTrackRef.current = null;
       projectCheckpointRef.current = creatorProjectCheckpoint(next);
       replaceProject(next);
       setAutoTimingUndo(null);
       setSelectedTrack(null);
-      programmaticSearchValueRef.current = "";
-      setSearchQuery("");
-      setSearchResults([]);
-      setActiveSearchIndex(-1);
       setDraftId(undefined);
       setActiveLine(0);
       setTargetIndex(0);
@@ -995,6 +972,7 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
       setActionStatus(`Opened ${file.name}.`);
       toast.success(`Opened ${file.name}.`);
     } catch (error) {
+      if (!task.isCurrent()) return;
       const message = error instanceof Error ? error.message : "This TTML could not be opened.";
       setActionStatus(message);
       toast.error(message);
@@ -1259,9 +1237,11 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
 
   const startNewProject = () => {
     clearLocalTimingAudio();
-    searchController.cancel();
-    setSearching(false);
-    lyricsAbortRef.current?.abort();
+    projectTrackRef.current = null;
+    draftListScopeRef.current.cancel();
+    songPickerRef.current?.reset();
+    projectLoadScopeRef.current.cancel();
+    setLoadingLyrics(false);
     const next = createEmptyProject();
     projectCheckpointRef.current = creatorProjectCheckpoint(next);
     replaceProject(next);
@@ -1269,9 +1249,6 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     setSourcePreference("auto");
     setDraftId(undefined);
     setSelectedTrack(null);
-    setSearchQuery("");
-    setSearchResults([]);
-    setActiveSearchIndex(-1);
     setActiveLine(0);
     setTargetIndex(0);
     setMode("edit");
@@ -1282,28 +1259,27 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
   };
 
   const openDraft = async (id: string) => {
-    const requestId = ++draftOpenRequestRef.current;
-    searchController.cancel();
-    setSearching(false);
-    lyricsAbortRef.current?.abort();
+    const task = projectLoadScopeRef.current.begin();
+    openingDraftRef.current = true;
+    songPickerRef.current?.reset();
+    setLoadingLyrics(false);
     try {
       const loaded = await loadCreatorDraft(id);
+      if (!task.isCurrent()) return;
       const draftUri = loaded.project.uri || loaded.record.song?.uri || loaded.record.uri;
       const playback = await restoreCreatorDraftPlayback(draftUri, {
-        resolveTrack: getSpotifyTrack,
+        resolveTrack: (uri) => getSpotifyTrack(uri, task.signal),
         playUri: (uri) => Spicetify.Player.playUri(uri),
+        signal: task.signal,
       });
-      if (requestId !== draftOpenRequestRef.current) return;
+      if (!task.isCurrent()) return;
       clearLocalTimingAudio();
       projectCheckpointRef.current = creatorProjectCheckpoint(loaded.project);
+      projectTrackRef.current = playback.track;
       replaceProject(loaded.project);
       setAutoTimingUndo(null);
       setDraftId(loaded.record.id);
       setSelectedTrack(playback.track);
-      programmaticSearchValueRef.current = "";
-      setSearchQuery("");
-      setSearchResults([]);
-      setActiveSearchIndex(-1);
       setTargetIndex(0);
       setActiveLine(0);
       setMode("edit");
@@ -1316,9 +1292,12 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
       else toast.success(`Opened ${loaded.record.name}.`);
       setDraftLibraryOpen(false);
     } catch (error) {
+      if (!task.isCurrent()) return;
       const message = error instanceof Error ? error.message : "Could not open the draft.";
       setActionStatus(message);
       toast.error(message);
+    } finally {
+      if (task.isCurrent()) openingDraftRef.current = false;
     }
   };
 
@@ -1326,7 +1305,8 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     try {
       await removeCreatorDraft(id);
       if (draftId === id) setDraftId(undefined);
-      await refreshDrafts();
+      setDrafts(current => current.filter(draft => draft.id !== id));
+      refreshDraftCount();
       setActionStatus("Draft deleted.");
       toast.success("Draft deleted.");
     } catch (error) {
@@ -1373,27 +1353,6 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
     );
   };
 
-  const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    const result = creatorSearchKeyResult(event.key, activeSearchIndex, searchResults.length);
-    const handled =
-      event.key === "Escape" ||
-      (searchResults.length > 0 && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) ||
-      result.selectIndex !== null;
-    if (handled) {
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    setActiveSearchIndex(result.activeIndex);
-    if (result.dismiss) {
-      searchController.cancel();
-      setSearchResults([]);
-      setActiveSearchIndex(-1);
-    }
-    if (result.selectIndex !== null) {
-      const track = searchResults[result.selectIndex];
-      if (track) void chooseTrack(track);
-    }
-  };
 
   const goToWorkflowStep = (step: number) => {
     setWorkflowStep(step);
@@ -1520,8 +1479,8 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
           <button type="button" className="is-primary" onClick={saveTTML}>
             Export TTML
           </button>
-          <button type="button" onClick={() => setDraftLibraryOpen(true)}>
-            Drafts{drafts.length ? ` (${drafts.length})` : ""}
+          <button type="button" onClick={() => void openDraftLibrary()}>
+            Drafts{draftCount ? ` (${draftCount})` : ""}
           </button>
           <button type="button" className="il-creator-exit" onClick={onClose}>
             Exit
@@ -1544,48 +1503,13 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
         </div>
       </header>
 
-      <section className="il-creator-song-picker" aria-label="Choose a song">
-        <form
-          role="search"
-          onSubmit={(event) => {
-            event.preventDefault();
-            runSearch();
-          }}
-        >
-          <span className="il-creator-search-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <circle cx="11" cy="11" r="6.5" />
-              <path d="m16 16 4 4" />
-            </svg>
-          </span>
-          <input
-            ref={searchInputRef}
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={searchResults.length > 0}
-            aria-controls="il-creator-search-results"
-            aria-activedescendant={
-              activeSearchIndex >= 0 ? `il-creator-search-result-${activeSearchIndex}` : undefined
-            }
-            value={searchQuery}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setSearchQuery(value);
-              setSearchResults([]);
-              setActiveSearchIndex(-1);
-            }}
-            onKeyDown={onSearchKeyDown}
-            placeholder="Search Spotify or paste a track URI"
-            aria-label="Search Spotify for a song"
-          />
-          <button type="submit" disabled={searching || searchQuery.trim().length < 2}>
-            {searching ? "Searching…" : "Search"}
-          </button>
-          <button type="button" onClick={chooseCurrentTrack}>
-            Use current song
-          </button>
-        </form>
-
+      <CreatorSongPicker
+        ref={songPickerRef}
+        searchInputRef={searchInputRef}
+        chooseTrack={chooseTrack}
+        chooseCurrentTrack={chooseCurrentTrack}
+        setActionStatus={setActionStatus}
+      >
         <div className="il-creator-source-panel">
           <label className="il-creator-source-picker">
             <span>Lyrics</span>
@@ -1628,41 +1552,7 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
           <span aria-hidden="true" />
           {actionStatus}
         </div>
-
-        {searchResults.length > 0 && (
-          <div
-            id="il-creator-search-results"
-            className="il-creator-search-results"
-            role="listbox"
-            aria-label="Spotify track results"
-          >
-            {searchResults.map((track, index) => (
-              <button
-                id={`il-creator-search-result-${index}`}
-                type="button"
-                role="option"
-                aria-selected={index === activeSearchIndex}
-                className={index === activeSearchIndex ? "is-active" : ""}
-                key={track.uri}
-                onMouseEnter={() => setActiveSearchIndex(index)}
-                onClick={() => void chooseTrack(track)}
-              >
-                {track.coverUrl ? (
-                  <img src={track.coverUrl} alt="" />
-                ) : (
-                  <span className="il-creator-cover-placeholder" aria-hidden="true" />
-                )}
-                <span>
-                  <strong>{track.name}</strong>
-                  <small>
-                    {track.artists.join(", ")} · {track.album}
-                  </small>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
+      </CreatorSongPicker>
 
       <div
         className={`il-creator-workspace il-creator-workspace--${currentWorkflowStep === 1 ? "choose" : mode}`}
@@ -1877,7 +1767,13 @@ export default function LyricCreator({ onClose }: LyricCreatorProps) {
           currentDraftId={draftId}
           onOpen={openDraft}
           onRemove={deleteDraft}
-          onClose={() => setDraftLibraryOpen(false)}
+          onClose={() => {
+            if (openingDraftRef.current) {
+              projectLoadScopeRef.current.cancel();
+              openingDraftRef.current = false;
+            }
+            setDraftLibraryOpen(false);
+          }}
         />
       )}
 

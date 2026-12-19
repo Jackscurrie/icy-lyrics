@@ -3,7 +3,6 @@ import {
   $disableNpvLyrics,
   $hideNpvLyricsWhenUnavailable,
   $lockedMediaBox,
-  $popupLyricsAllowed,
   $showVolumeSlider,
   $timelineOutsideMediaContent,
   $viewControlsPosition,
@@ -21,7 +20,6 @@ interface Props {
 
 export default function InterfaceSection({ query, sectionFilter }: Props) {
   const lockedMediaBox = useStore($lockedMediaBox);
-  const popupLyricsAllowed = useStore($popupLyricsAllowed);
   const viewControlsPosition = useStore($viewControlsPosition);
   const timelineOutsideMediaContent = useStore($timelineOutsideMediaContent);
   const showVolumeSlider = useStore($showVolumeSlider);
@@ -32,14 +30,13 @@ export default function InterfaceSection({ query, sectionFilter }: Props) {
   if (sectionFilter !== "All" && sectionFilter !== SECTION_NAME) return null;
 
   const r2 = matches(query, "Lock Media Box Size in Compact Mode", "Prevent the media box from resizing when Forced Compact Mode is active.");
-  const r3 = matches(query, "Disable Popup Lyrics Window", "Prevent lyrics from opening in a floating popup window.");
   const r4 = matches(query, "Lyrics Controls Position", "Where the lyrics view controls (play, scroll, etc.) appear.");
-  const r5 = matches(query, "Timeline Outside Media Box", "Display the playback timeline outside the media box, in the NowBar header. Stays inside the media box in Compact Mode or PIP.");
+  const r5 = matches(query, "Timeline Outside Media Box", "Display the playback timeline outside the media box, in the NowBar header. Stays inside the media box in Compact Mode.");
   const r6 = matches(query, "Hide NPV Lyrics When No Lyrics Are Available", "Remove the lyrics card from the Now Playing sidebar while the current song has no lyrics, instead of showing a notice. It comes back on the next song that has them.");
   const r7 = matches(query, "Disable NPV Lyrics", "Never show the lyrics card in the Now Playing sidebar.");
-  const r8 = matches(query, "Volume Slider", "Show a volume control on the album artwork in Fullscreen, Cinema View and Popup Lyrics.");
+  const r8 = matches(query, "Volume Slider", "Show a volume control on the album artwork in Fullscreen and Cinema View.");
 
-  if (!r2 && !r3 && !r4 && !r5 && !r6 && !r7 && !r8) return null;
+  if (!r2 && !r4 && !r5 && !r6 && !r7 && !r8) return null;
 
   return (
     <>
@@ -51,15 +48,6 @@ export default function InterfaceSection({ query, sectionFilter }: Props) {
           description="Prevent the media box from resizing when Forced Compact Mode is active."
         >
           <Toggle checked={lockedMediaBox} onChange={(v) => $lockedMediaBox.set(v)} />
-        </Row>
-      )}
-
-      {r3 && (
-        <Row label="Disable Popup Lyrics Window" description="Prevent lyrics from opening in a floating popup window.">
-          <Toggle
-            checked={!popupLyricsAllowed}
-            onChange={(v) => $popupLyricsAllowed.set(!v)}
-          />
         </Row>
       )}
 
@@ -81,7 +69,7 @@ export default function InterfaceSection({ query, sectionFilter }: Props) {
       {r5 && (
         <Row
           label="Timeline Outside Media Box"
-          description="Display the playback timeline outside the media box, in the NowBar header. Stays inside the media box in Compact Mode or PIP."
+          description="Display the playback timeline outside the media box, in the NowBar header. Stays inside the media box in Compact Mode."
         >
           <Toggle
             checked={timelineOutsideMediaContent}
@@ -93,7 +81,7 @@ export default function InterfaceSection({ query, sectionFilter }: Props) {
       {r8 && (
         <Row
           label="Volume Slider"
-          description="Show a volume control on the album artwork in Fullscreen, Cinema View and Popup Lyrics."
+          description="Show a volume control on the album artwork in Fullscreen and Cinema View."
         >
           <Toggle checked={showVolumeSlider} onChange={(v) => $showVolumeSlider.set(v)} />
         </Row>

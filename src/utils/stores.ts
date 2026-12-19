@@ -111,17 +111,6 @@ export const $hideNpvLyricsWhenUnavailable = persistAtom<boolean>(
   true
 );
 export const $lockedMediaBox = persistAtom<boolean>("lockedMediaBox", false);
-// $popupLyricsAllowed: stored as actual boolean "popupLyricsAllowed" in the settings blob.
-export const $popupLyricsAllowed = (() => {
-  const initial: boolean =
-    _settings["popupLyricsAllowed"] !== undefined ? _settings["popupLyricsAllowed"] : true;
-  const store = atom<boolean>(initial);
-  store.listen((v) => {
-    _settings["popupLyricsAllowed"] = v;
-    saveSettingsBlob(_settings);
-  });
-  return store;
-})();
 export const $viewControlsPosition = persistAtom<string>("viewControlsPosition", "Top");
 export const $ttmlMakerMode = persistAtom<boolean>("ttmlMakerMode", true);
 export const $developerMode = persistAtom<boolean>("developerMode", false);
@@ -129,7 +118,7 @@ export const $timelineOutsideMediaContent = persistAtom<boolean>(
   "timelineOutsideMediaContent",
   true
 );
-// Volume band below the playback controls in Fullscreen / Cinema View / Popup Lyrics.
+// Volume band below the playback controls in Fullscreen / Cinema View.
 export const $showVolumeSlider = persistAtom<boolean>("showVolumeSlider", true);
 // Playback timing offset in milliseconds (bipolar: negative = earlier, positive = later)
 export const $playbackOffset = persistAtom<number>("playbackOffset", 0);
@@ -165,5 +154,7 @@ export const $creatorAutoTimingLastModel = persistAtom<"fast" | "accurate">(
 // Runtime (ephemeral) atoms
 export const $currentLyricsType = atom<string>("None");
 export const $lyricsContainerExists = atom<boolean>(false);
+// A mounted Now Playing card can be many screens below the visible sidebar.
+export const $lyricsViewportVisible = atom<boolean>(true);
 export const $currentlyFetching = atom<boolean>(false);
 export const $currentLyricsData = atom<string>("");

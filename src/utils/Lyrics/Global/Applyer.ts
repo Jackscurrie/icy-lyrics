@@ -24,6 +24,7 @@ export type LyricsData = {
 };
 
 
+const renderedOn = new WeakMap<HTMLElement, { result: object; romanized: boolean }>();
 let currentAbortController: AbortController | null = null;
 
 export const cleanupApplyLyricsAbortController = () => {
@@ -38,21 +39,26 @@ export const cleanupApplyLyricsAbortController = () => {
  * @param lyrics - The lyrics data to apply
  */
 export default async function ApplyLyrics(lyricsContent: [object | string, number] | null): Promise<void> {
-  if (!PageContainer) return;
+  if (!PageContainer || !lyricsContent) return;
+  const [descriptor] = lyricsContent;
+  // Coalesced callers can await the same lookup during a page handoff.
+  // A result is owned by the page it was rendered on, not by the track alone.
+  const previous = renderedOn.get(PageContainer);
+  if (previous?.result === lyricsContent && previous.romanized === isRomanized) return;
   setBlurringLastLine(null);
-  if (!lyricsContent) return;
+  cleanupApplyLyricsAbortController();
 
-  cleanupApplyLyricsAbortController()
-
-  EmitNotApplyed();
-
-  DestroyAllLyricsContainers();
-
-  ClearLyricsContentArrays();
-  ClearScrollSimplebar();
-  ClearLyricsPageContainer();
-
-  const [descriptor, _status] = lyricsContent;
+  // Each lyric renderer already performs a full teardown. Only notices
+  // need one here, since they don't pass through a renderer.
+  if (typeof descriptor === "string") {
+    renderedOn.delete(PageContainer);
+    $currentLyricsType.set("None");
+    EmitNotApplyed();
+    DestroyAllLyricsContainers();
+    ClearLyricsContentArrays();
+    ClearScrollSimplebar();
+    ClearLyricsPageContainer();
+  }
 
   let noticeContent: string | null = null;
 
@@ -113,8 +119,6 @@ export default async function ApplyLyrics(lyricsContent: [object | string, numbe
   }
 
   if (noticeContent) {
-    $currentLyricsType.set("None");
-
     if (descriptor === "lyrics-not-found") {
       const uri = SpotifyPlayer.GetUri() ?? "";
       $currentLyricsData.set(`NO_LYRICS:${uri}`);
@@ -170,4 +174,5 @@ export default async function ApplyLyrics(lyricsContent: [object | string, numbe
     // Type assertion to StaticLyricsData since we've verified the Type is "Static"
     ApplyStaticLyrics(lyrics as StaticLyricsData, romanize);
   }
+  renderedOn.set(PageContainer, { result: lyricsContent, romanized: romanize });
 }

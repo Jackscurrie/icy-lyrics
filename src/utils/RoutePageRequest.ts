@@ -66,13 +66,20 @@ export function createRoutePageRequest<T>(options: RoutePageRequestOptions<T>) {
       };
       pending = request;
       try {
-        options.navigate();
-        check(request);
+        if (options.getPathname() !== options.route || !options.getReadyPage()) options.navigate();
+        if (request.timer === undefined) check(request);
       } catch (error) {
         fail(request, error);
       }
     },
     cancel,
+    onPageReady() {
+      const request = pending;
+      if (!request) return;
+      if (request.timer !== undefined) clearTimeout(request.timer);
+      request.timer = undefined;
+      check(request);
+    },
     onRouteChange(pathname: string | undefined) {
       if (pathname !== options.route) cancel();
     },

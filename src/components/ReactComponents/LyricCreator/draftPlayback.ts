@@ -20,19 +20,22 @@ export async function restoreCreatorDraftPlayback(
   services: {
     resolveTrack: (uri: string) => Promise<CreatorTrack | null>;
     playUri: (uri: string) => void | Promise<void>;
+    signal?: AbortSignal;
   }
 ): Promise<CreatorDraftPlaybackResult> {
   const uri = savedSpotifyTrackUri(draftUri);
-  if (!uri) return { track: null, warning: null };
+  if (!uri || services.signal?.aborted) return { track: null, warning: null };
 
   try {
     const track = await services.resolveTrack(uri);
+    if (services.signal?.aborted) return { track: null, warning: null };
     if (!track) {
       return { track: null, warning: "Spotify could not load this draft's saved track." };
     }
     await services.playUri(track.uri);
     return { track, warning: null };
   } catch (error) {
+    if (services.signal?.aborted) return { track: null, warning: null };
     console.warn("Icy Lyrics could not restore the draft playback context.", error);
     return { track: null, warning: "Spotify could not restore this draft's saved track." };
   }

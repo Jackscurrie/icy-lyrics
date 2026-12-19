@@ -10,7 +10,6 @@ import Global from "../../components/Global/Global.ts";
 import { SpotifyPlayer } from "../../components/Global/SpotifyPlayer.ts";
 import { PageContainer } from "../../components/Pages/PageView.ts";
 import { IsCompactMode } from "../../components/Utils/CompactMode.ts";
-import { IsPIP } from "../../components/Utils/PopupLyrics.ts";
 import {
   type LyricsLine,
   LyricsObject,
@@ -23,6 +22,7 @@ import { ScrollIntoCenterViewCSS } from "../ScrollIntoView/Center.ts";
 import { ScrollIntoTopViewCSS } from "../ScrollIntoView/Top.ts";
 import {
   getLyricsVirtualizer,
+  isLyricsPresentationMode,
   prepareLyricsPresentationExit,
   scrollLyricsToIndex,
   setLyricsPresentationIndices,
@@ -32,6 +32,8 @@ import { getLyricsAnimationPosition } from "../Lyrics/Animator/Shared.ts";
 import { setFrameClass, setFrameStyle } from "../DOM/FrameWrites.ts";
 import { DeferredLyricsScroll, resolveLyricsScrollRequest } from "./ScrollRequest.ts";
 import { ScrollEventBindings } from "./ScrollEventBindings.ts";
+import { getScrollAnchor } from "./ScrollAnchor.ts";
+import { syncPresentedRevealTiming } from "../Lyrics/Animator/Lyrics/LyricsSetter.ts";
 import {
   FULLSCREEN_OUTRO_POP_DURATION_MS,
   FullscreenLineTransitionTracker,
@@ -50,18 +52,12 @@ import {
   type FullscreenTimingInterval,
 } from "../FullscreenPresentation.ts";
 
-// Define intersection types that include _LineIndex
-type LyricsLineWithIndex = LyricsLine & { _LineIndex: number };
-type LyricsSyllableWithIndex = LyricsSyllable & { _LineIndex: number };
-type EnhancedLyricsItem = LyricsLineWithIndex | LyricsSyllableWithIndex;
-
 // Define proper types for variables
 let lastLine: HTMLElement | null = null;
 let isUserScrolling = false;
 let lastUserScrollTime = 0;
-let lastPosition: number = 0;
+let lastPosition: number | null = null;
 const USER_SCROLL_COOLDOWN = 750; // 0.75 second cooldown
-// const POSITION_THRESHOLD = 500; // 500ms threshold for start/end detection
 
 // Force scroll queue mechanism
 let forceScrollQueued = false;
@@ -99,6 +95,7 @@ function setupLyricsContentObserver() {
 function handleUserScroll(ScrollSimplebar: any | null) {
   // Allow null
   if (!ScrollSimplebar) return; // Add null check
+  deferredLyricsScroll.cancel();
   if (!isUserScrolling) {
     isUserScrolling = true;
     // Add HideLineBlur class when user starts scrolling
@@ -129,85 +126,6 @@ export function InitializeScrollEvents(ScrollSimplebar: any) {
   );
 }
 
-/**
- * How far ahead — counted in real lyric lines, background lines excluded — we
- * look when deciding whether the highest active line may keep the anchor.
- * Bump to 3 to let long lines hold the anchor for longer.
- */
-const PIN_LOOKAHEAD = 2;
-
-/** Only Syllable lines carry BGLine; line-synced lyrics have no background lines. */
-const IsBGLine = (line: LyricsLine | LyricsSyllable): boolean =>
-  (line as LyricsSyllable).BGLine === true;
-
-/** Background lines belong to the lead line above them, and are never a scroll target. */
-const ResolveToLeadIndex = (Lines: LyricsLine[] | LyricsSyllable[], index: number): number => {
-  let i = index;
-  while (i > 0 && IsBGLine(Lines[i])) i--;
-  return i;
-};
-
-/** When the lead line at `leadIdx` and its background lines have all finished. */
-const GetGroupEndTime = (Lines: LyricsLine[] | LyricsSyllable[], leadIdx: number): number => {
-  let end = Lines[leadIdx].EndTime;
-  for (let i = leadIdx + 1; i < Lines.length && IsBGLine(Lines[i]); i++) {
-    if (Lines[i].EndTime > end) end = Lines[i].EndTime;
-  }
-  return end;
-};
-
-/** The PIN_LOOKAHEAD-th non-background line after `leadIdx`, or null past the end. */
-const GetLookaheadLine = (Lines: LyricsLine[] | LyricsSyllable[], leadIdx: number) => {
-  let remaining = PIN_LOOKAHEAD;
-  for (let i = leadIdx + 1; i < Lines.length; i++) {
-    if (IsBGLine(Lines[i])) continue;
-    if (--remaining === 0) return Lines[i];
-  }
-  return null;
-};
-
-const GetScrollLine = (
-  Lines: LyricsLine[] | LyricsSyllable[],
-  ProcessedPosition: number,
-  includeDotLines = true
-) => {
-  if ($currentLyricsType.get() === "Static" || $currentLyricsType.get() === "None" || !Lines)
-    return;
-  // 1) gather the indices of all active lines. This runs every animation frame,
-  // so we keep indices rather than materialising a copy of each active line.
-  const activeIndices: number[] = [];
-  for (let i = 0; i < Lines.length; i++) {
-    const line = Lines[i];
-    if (!includeDotLines && line.DotLine) continue;
-    if (
-      typeof line.StartTime === "number" &&
-      typeof line.EndTime === "number" &&
-      line.StartTime <= ProcessedPosition &&
-      line.EndTime >= ProcessedPosition
-    ) {
-      activeIndices.push(i);
-    }
-  }
-
-  if (activeIndices.length === 0) return null;
-
-  const enhance = (index: number) => ({ ...Lines[index], _LineIndex: index }) as EnhancedLyricsItem;
-
-  // The highest active line keeps the anchor as long as it (and its background
-  // lines) finish before the line PIN_LOOKAHEAD real lines further down starts.
-  const anchorIdx = ResolveToLeadIndex(Lines, activeIndices[0]);
-  const lookahead = GetLookaheadLine(Lines, anchorIdx);
-  if (lookahead === null || GetGroupEndTime(Lines, anchorIdx) <= lookahead.StartTime) {
-    return enhance(anchorIdx);
-  }
-
-  // Anchor refused — fall back to the original heuristic: contiguous or off by
-  // only 1 → the first active line, a bigger gap → the last.
-  const firstIdx = activeIndices[0];
-  const lastIdx = activeIndices[activeIndices.length - 1];
-  return enhance(ResolveToLeadIndex(Lines, lastIdx - firstIdx <= 1 ? firstIdx : lastIdx));
-};
-
 const ScrollTo = (
   container: HTMLElement,
   element: HTMLElement,
@@ -220,33 +138,20 @@ const ScrollTo = (
     PageContainer?.classList.contains("FullscreenViewTransitioning")
   ) return;
   if (lineIndex !== undefined && getLyricsVirtualizer()) {
-    // instantScroll is effectively always true in the virtualizer path
-    // (we set scrollTop directly), but passing the flag keeps the intent
-    // explicit and allows a future smooth-scroll path if needed.
     scrollLyricsToIndex(
       lineIndex,
       type === "Top" ? "start" : "center",
       instantScroll,
-      type === "Top" ? (IsPIP ? -50 : -85) : 30
+      type === "Top" ? -85 : 30
     );
     return;
   }
   if (type === "Center") {
     ScrollIntoCenterViewCSS(container, element, -30, instantScroll);
   } else if (type === "Top") {
-    ScrollIntoTopViewCSS(container, element, IsPIP ? 50 : 85, instantScroll);
+    ScrollIntoTopViewCSS(container, element, 85, instantScroll);
   }
 };
-
-let scrolledToLastLine = false;
-let scrolledToFirstLine = false;
-
-// Throttle layout-dependent viewport checks to avoid forced sync layouts on every tick
-const VIEWPORT_CHECK_INTERVAL = 350; // milliseconds
-let lastViewportCheckTime = 0;
-let lastViewportLine: HTMLElement | null = null;
-let lastViewportContainer: HTMLElement | null = null;
-let lastIsLineInViewport = false;
 
 type FocusLineRole = "FocusPreviousLine" | "FocusCurrentLine" | "FocusNextLine";
 
@@ -257,6 +162,7 @@ type FocusLineEntry = {
 };
 
 type FocusLineState = {
+  index: number;
   role: FocusLineRole;
   isBackground?: boolean;
   backgroundIndex?: number;
@@ -271,16 +177,6 @@ const focusRoleClasses: FocusLineRole[] = [
   "FocusCurrentLine",
   "FocusNextLine",
 ];
-const focusLineClasses = [
-  ...focusRoleClasses,
-  "FocusBackgroundLine",
-  "FocusRevealCurrentLine",
-  "FocusTransitionDeparting",
-  "FocusTransitionIncoming",
-  "FocusTransitionOutgoing",
-  "FocusTransitionEntering",
-  "FullscreenOutroLine",
-];
 
 const fullscreenLineTransitionKindClasses = [
   "FullscreenLineTransition--line",
@@ -291,8 +187,20 @@ const fullscreenLineTransitionKindClasses = [
 const fullscreenLineTransitionTracker = new FullscreenLineTransitionTracker();
 const presentedFocusLines = new Set<HTMLElement>();
 let outroLine: HTMLElement | null = null;
-let focusIndexLines: LyricsLine[] | LyricsSyllable[] | null = null;
-let focusIndices = new Map<HTMLElement, number>();
+const movingFocusLines: HTMLElement[] = [];
+let focusLayout: {
+  lines: LyricsLine[] | LyricsSyllable[];
+  anchorIndex: number | null;
+  fromIndex: number | null;
+  reveal: boolean;
+  outro: boolean;
+} | null = null;
+let finalGroup: {
+  lines: LyricsLine[] | LyricsSyllable[];
+  useTokenTiming: boolean;
+  lead: FocusLineEntry | null;
+  end: number;
+} | null = null;
 
 const IsLyricsFocusMode = () =>
   PageContainer?.classList.contains("FullscreenView--lyrics") === true;
@@ -398,42 +306,38 @@ const GetPersistentPreviousFocusLine = (
   return GetPreviousFocusLine(lines, interludeIndex);
 };
 
-const GetFocusAnchorLine = (
+/** Overlapping or backing vocals take priority over synthesized dots. Use
+ * the original row so eligibility caching works for the entire interlude. */
+const ResolveFullscreenFocusAnchor = (
   lines: LyricsLine[] | LyricsSyllable[],
-  currentLine: EnhancedLyricsItem
+  position: number
 ): FocusLineEntry | null => {
-  if (currentLine.DotLine || !IsBackgroundFocusLine(currentLine)) {
-    return {
-      line: currentLine,
-      index: currentLine._LineIndex,
-      element: currentLine.HTMLElement,
-    };
-  }
+  const anchor = getScrollAnchor(lines, position);
+  const index = anchor.vocalIndex >= 0 ? anchor.vocalIndex : anchor.index;
+  const line = lines[index];
+  if (!line?.HTMLElement) return null;
+  if (line.DotLine && !IsEligibleFullscreenInterlude(lines, line, position)) return null;
+  if (IsBackgroundFocusLine(line)) return GetNearestFocusLine(lines, index, -1);
+  return { line, index, element: line.HTMLElement };
+};
 
-  for (let i = currentLine._LineIndex - 1; i >= 0; i--) {
-    if (IsDisplayableLeadLine(lines[i])) {
-      return { line: lines[i], index: i, element: lines[i].HTMLElement };
+/** On focus entry or a seek there may be no retained row. Resolve the same
+ * gap anchor for the transition targets and for the live stage. */
+const GetGapFocusAnchor = (
+  lines: LyricsLine[] | LyricsSyllable[],
+  position: number
+): FocusLineEntry | null => {
+  if (getScrollAnchor(lines, position).start === -Infinity) return null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line.HTMLElement || line.StartTime > position || IsBackgroundFocusLine(line)) continue;
+    if (!line.DotLine) return { line, index: i, element: line.HTMLElement };
+    if (position >= line.EndTime && IsEligibleFullscreenInterlude(lines, line, line.StartTime)) {
+      const next = GetNearestFocusLine(lines, i, 1);
+      if (next) return next;
     }
   }
   return null;
-};
-
-/** Dot rows are synthesized from adjacent lead timings. Before allowing one
- * into fullscreen focus, re-check its window against every normalized vocal
- * row. An active duet/background/overlapping lead always wins; otherwise the
- * dot is eligible only inside a continuous all-vocal silence interval. */
-const ResolveFullscreenFocusAnchor = (
-  lines: LyricsLine[] | LyricsSyllable[],
-  currentLine: EnhancedLyricsItem | null,
-  position: number
-): FocusLineEntry | null => {
-  if (!currentLine?.HTMLElement) return null;
-  const direct = GetFocusAnchorLine(lines, currentLine);
-  if (!direct?.line.DotLine) return direct;
-
-  const activeVocal = GetScrollLine(lines, position, false);
-  if (activeVocal?.HTMLElement) return GetFocusAnchorLine(lines, activeVocal);
-  return IsEligibleFullscreenInterlude(lines, direct.line, position) ? direct : null;
 };
 
 const GetFocusEntryAtIndex = (
@@ -500,7 +404,9 @@ const syncLineTransitionState = (
 };
 
 function invalidateFullscreenRevealFits() {
-  PageContainer?.querySelectorAll<HTMLElement>(".FocusRevealCurrentLine").forEach((line) => {
+  focusLayout = null;
+  presentedFocusLines.forEach((line) => {
+    if (!line.dataset.fullscreenRevealFitReady) return;
     delete line.dataset.fullscreenRevealFitReady;
     line.style.removeProperty("--fullscreen-reveal-fit");
   });
@@ -513,8 +419,7 @@ const syncRevealLineFit = (element: HTMLElement, enabled: boolean) => {
     return;
   }
   if (element.dataset.fullscreenRevealFitReady === "true") return;
-  // Entry preparation deliberately stages animator-owned nodes before the
-  // fullscreen class changes. Wait for focus-view geometry before measuring.
+  // Only measure with the final focus-view geometry.
   if (!IsLyricsFocusMode()) return;
   const stage = element.closest<HTMLElement>(".FullscreenLyricsFocusStage");
   if (!stage) return;
@@ -576,24 +481,21 @@ const setFocusLineState = (element: HTMLElement, state: FocusLineState | null) =
   }
 };
 
-export const ResetFullscreenLyricsPresentation = (deferVirtualizerRemeasure = false) => {
+const clearFocusRows = () => {
+  focusLayout = null;
+  finalGroup = null;
+  movingFocusLines.length = 0;
   fullscreenLineTransitionTracker.reset();
   syncLineTransitionState(null);
   // Include detached animator nodes; a page query alone misses them on a
   // song/page ownership handoff and can leave stale focus styling on re-entry.
   presentedFocusLines.forEach((line) => setFocusLineState(line, null));
   presentedFocusLines.clear();
-  PageContainer?.querySelectorAll<HTMLElement>(
-    ".FocusPreviousLine, .FocusCurrentLine, .FocusNextLine, .FocusBackgroundLine, .FocusRevealCurrentLine, .FocusTransitionDeparting, .FocusTransitionIncoming, .FocusTransitionOutgoing, .FocusTransitionEntering, .FullscreenOutroLine"
-  ).forEach((line) => {
-    line.classList.remove(...focusLineClasses);
-    line.style.removeProperty("--focus-bg-offset");
-    line.style.removeProperty("--fullscreen-line-transition-progress");
-    line.style.removeProperty("--fullscreen-line-transition-direction");
-    line.style.removeProperty("--fullscreen-reveal-fit");
-    delete line.dataset.fullscreenRevealFitReady;
-  });
   clearOutroState();
+};
+
+export const ResetFullscreenLyricsPresentation = (deferVirtualizerRemeasure = false) => {
+  clearFocusRows();
   setLyricsPresentationMode(false, deferVirtualizerRemeasure);
 };
 
@@ -609,28 +511,35 @@ const GetFinalLeadLine = (lines: LyricsLine[] | LyricsSyllable[]): FocusLineEntr
 const updateOutro = (
   lines: LyricsLine[] | LyricsSyllable[],
   rawPosition: number,
-  desired: Map<HTMLElement, FocusLineState>,
   reveal: boolean
-): boolean => {
+): FocusLineEntry | null => {
   if (!$fullscreenOutroAnimation.get()) {
     clearOutroState();
-    return false;
+    return null;
   }
 
-  const finalLine = GetFinalLeadLine(lines);
+  // Token timings are immutable until the next apply. Keep duration and
+  // playback offsets live, but resolve the final vocal group just once.
+  const useTokenTiming = $currentLyricsType.get() === "Syllable";
+  if (finalGroup?.lines !== lines || finalGroup.useTokenTiming !== useTokenTiming) {
+    const lead = GetFinalLeadLine(lines);
+    let end = 0;
+    if (lead) {
+      end = getFullscreenAudibleLineEnd(lead.line, useTokenTiming);
+      for (const bg of GetAttachedBackgroundLines(lines, lead.index)) {
+        end = Math.max(end, getFullscreenAudibleLineEnd(bg.line, useTokenTiming));
+      }
+    }
+    finalGroup = { lines, useTokenTiming, lead, end };
+  }
+  const finalLine = finalGroup.lead;
   if (!finalLine) {
     clearOutroState();
-    return false;
+    return null;
   }
-  const attachedBackground = GetAttachedBackgroundLines(lines, finalLine.index);
-  const useTokenTiming = $currentLyricsType.get() === "Syllable";
-  const groupEnd = attachedBackground.reduce(
-    (end, entry) => Math.max(end, getFullscreenAudibleLineEnd(entry.line, useTokenTiming)),
-    getFullscreenAudibleLineEnd(finalLine.line, useTokenTiming)
-  );
   const duration = SpotifyPlayer.GetDuration();
   const rawGroupEnd = getRawPlaybackTimeForLyricsAnimation(
-    groupEnd,
+    finalGroup.end,
     $playbackOffset.get(),
     getLyricsAnimationPosition(0, $simpleLyricsMode.get())
   );
@@ -639,6 +548,10 @@ const updateOutro = (
     duration,
     FULLSCREEN_OUTRO_POP_DURATION_MS
   );
+  if (rawPosition < outroStart) {
+    clearOutroState();
+    return null;
+  }
   const state = computeFullscreenOutroState(
     rawPosition,
     outroStart,
@@ -648,14 +561,9 @@ const updateOutro = (
   );
   if (!state.active) {
     clearOutroState();
-    return false;
+    return null;
   }
 
-  desired.clear();
-  desired.set(finalLine.element, {
-    role: "FocusCurrentLine",
-    isRevealCurrent: reveal,
-  });
   if (outroLine && outroLine !== finalLine.element) clearOutroState();
   outroLine = finalLine.element;
   setFrameClass(outroLine, "FullscreenOutroLine", true);
@@ -666,40 +574,22 @@ const updateOutro = (
     setFrameClass(PageContainer, "FullscreenOutroActive", true);
     setFrameClass(PageContainer, "FullscreenOutroPopping", state.popProgress > 0);
   }
-  return true;
+  return finalLine;
 };
 
 const UpdateFullscreenLyricsPresentation = (
   lines: LyricsLine[] | LyricsSyllable[],
-  currentLine: EnhancedLyricsItem | null,
   position: number,
   rawPosition: number,
-  prepareBeforeViewClass = false
+  forceReconcile = false
 ) => {
-  // View-boundary FLIPs own the stable lyric leaves for their short lifetime.
-  // Pin roles while those compositor animations run so playback frames cannot
-  // trigger DOM ownership/layout changes halfway through a mixed<->lyrics
-  // transition. Fullscreen.ts removes the class and performs one reconciliation
-  // against the current playback clock when the FLIP finishes.
-  if (!prepareBeforeViewClass && PageContainer?.classList.contains("FullscreenViewTransitioning")) {
-    return;
-  }
-
-  if (!IsLyricsFocusMode() && !prepareBeforeViewClass) {
-    if (PageContainer?.classList.contains("FullscreenLyricsPresenting")) {
-      ResetFullscreenLyricsPresentation();
-    }
-    return;
-  }
-
-  const desired = new Map<HTMLElement, FocusLineState>();
   const reveal = $fullscreenRevealMode.get();
-  const directAnchor = ResolveFullscreenFocusAnchor(lines, currentLine, position);
-  let transition = fullscreenLineTransitionTracker.update(
-    directAnchor?.index ?? null,
-    position,
-    true
-  );
+  const directAnchor = ResolveFullscreenFocusAnchor(lines, position);
+  let transition = fullscreenLineTransitionTracker.update(directAnchor?.index ?? null, position);
+  if (!directAnchor && transition.anchorIndex === null) {
+    const gap = GetGapFocusAnchor(lines, position);
+    if (gap) transition = fullscreenLineTransitionTracker.update(gap.index, position);
+  }
   // A short untimed gap keeps the last lyric visible in both modes. Interlude
   // gaps are different: the lyric parked below the dots is promoted as soon as
   // the dots finish, even if its first word starts a little later.
@@ -714,18 +604,43 @@ const UpdateFullscreenLyricsPresentation = (
       }
     }
   }
+  const finalLine = updateOutro(lines, rawPosition, reveal);
+  const anchorIndex = finalLine?.index ?? transition.anchorIndex;
+  const fromIndex = finalLine ? null : transition.fromIndex;
+  // Roles and virtualizer ownership change at row boundaries, unlike word
+  // masks. Between boundaries only moving rows need their progress updated.
+  if (
+    !forceReconcile &&
+    focusLayout?.lines === lines &&
+    focusLayout.anchorIndex === anchorIndex &&
+    focusLayout.fromIndex === fromIndex &&
+    focusLayout.reveal === reveal &&
+    focusLayout.outro === !!finalLine &&
+    isLyricsPresentationMode()
+  ) {
+    if (movingFocusLines.length) {
+      const progress = transition.progress.toFixed(4);
+      for (const line of movingFocusLines) {
+        setFrameStyle(line, "--fullscreen-line-transition-progress", progress);
+      }
+    }
+    return;
+  }
+
+  const desired = new Map<HTMLElement, FocusLineState>();
   const anchor = directAnchor ?? GetFocusEntryAtIndex(lines, transition.anchorIndex);
 
   const add = (
     entry: FocusLineEntry | null,
     role: FocusLineRole,
-    state: Omit<FocusLineState, "role"> = {}
+    state: Omit<FocusLineState, "role" | "index"> = {}
   ) => {
     if (!entry) return;
-    desired.set(entry.element, { role, ...state });
+    desired.set(entry.element, { index: entry.index, role, ...state });
     if (entry.line.DotLine) return;
     GetAttachedBackgroundLines(lines, entry.index).forEach((background, index) => {
       desired.set(background.element, {
+        index: background.index,
         role,
         ...state,
         isRevealCurrent: false,
@@ -735,22 +650,20 @@ const UpdateFullscreenLyricsPresentation = (
     });
   };
 
-  if (anchor) {
-    if (anchor.line.DotLine) {
-      if (!reveal) add(GetPersistentPreviousFocusLine(lines, anchor.index), "FocusPreviousLine");
-      add(anchor, "FocusCurrentLine", { isRevealCurrent: reveal });
-      if (!reveal) add(GetNearestFocusLine(lines, anchor.index, 1), "FocusNextLine");
-    } else {
-      if (!reveal) {
-        add(GetPersistentPreviousFocusLine(lines, anchor.index), "FocusPreviousLine");
-      }
-      add(anchor, "FocusCurrentLine", { isRevealCurrent: reveal });
-      if (!reveal) add(GetNearestFocusLine(lines, anchor.index, 1), "FocusNextLine");
-    }
+  if (finalLine) {
+    desired.set(finalLine.element, {
+      index: finalLine.index,
+      role: "FocusCurrentLine",
+      isRevealCurrent: reveal,
+    });
+  } else if (anchor) {
+    if (!reveal) add(GetPersistentPreviousFocusLine(lines, anchor.index), "FocusPreviousLine");
+    add(anchor, "FocusCurrentLine", { isRevealCurrent: reveal });
+    if (!reveal) add(GetNearestFocusLine(lines, anchor.index, 1), "FocusNextLine");
   }
 
-  const outgoing = transition.active ? GetFocusEntryAtIndex(lines, transition.fromIndex) : null;
-  const incoming = transition.active ? GetFocusEntryAtIndex(lines, transition.toIndex) : null;
+  const outgoing = GetFocusEntryAtIndex(lines, fromIndex);
+  const incoming = transition.active ? anchor : null;
   const hasLineTransition =
     transition.active &&
     transition.direction !== 0 &&
@@ -855,18 +768,9 @@ const UpdateFullscreenLyricsPresentation = (
     syncLineTransitionState(null);
   }
 
-  const outroActive = updateOutro(lines, rawPosition, desired, reveal);
-  if (outroActive) syncLineTransitionState(null);
+  setLyricsPresentationIndices(Array.from(desired.values(), (state) => state.index));
 
-  if (focusIndexLines !== lines) {
-    focusIndexLines = lines;
-    focusIndices = new Map(lines.map((line, index) => [line.HTMLElement, index] as const));
-  }
-  const indices = [...desired.keys()]
-    .map((element) => focusIndices.get(element))
-    .filter((index): index is number => index !== undefined);
-  setLyricsPresentationIndices(indices);
-
+  movingFocusLines.length = 0;
   presentedFocusLines.forEach((line) => {
     if (!desired.has(line)) {
       setFocusLineState(line, null);
@@ -875,13 +779,15 @@ const UpdateFullscreenLyricsPresentation = (
   });
   desired.forEach((state, line) => {
     setFocusLineState(line, state);
+    if (state.transition) movingFocusLines.push(line);
     presentedFocusLines.add(line);
   });
+  focusLayout = { lines, anchorIndex, fromIndex, reveal, outro: !!finalLine };
 };
 
 /**
- * Mount the current animator-owned focus lines synchronously before the lyrics
- * view class is committed. This prevents one frame of the full virtual list
+ * Mount the current animator-owned focus lines before painting the lyrics
+ * view. This prevents one frame of the full virtual list
  * flashing between regular fullscreen and the focus stage.
  */
 export const PrepareFullscreenLyricsPresentation = () => {
@@ -890,8 +796,8 @@ export const PrepareFullscreenLyricsPresentation = () => {
   const lines = LyricsObject.Types[currentType].Lines as LyricsLine[] | LyricsSyllable[];
   const position = getLyricsAnimationPosition(SpotifyPlayer.GetPosition(), $simpleLyricsMode.get());
   const rawPosition = SpotifyPlayer.GetRawPosition();
-  const currentLine = GetScrollLine(lines, position) as EnhancedLyricsItem | null;
-  UpdateFullscreenLyricsPresentation(lines, currentLine, position, rawPosition, true);
+  UpdateFullscreenLyricsPresentation(lines, position, rawPosition, true);
+  syncPresentedRevealTiming(lines, position);
 };
 
 /** Align the hidden virtual list to the focus anchor before its lines are
@@ -916,8 +822,9 @@ export const PrepareFullscreenLyricsPresentationExit = (knownIndex?: number): nu
 
 const UpdateFullscreenLyricsFrame = (position: number, rawPosition: number) => {
   if (!Number.isFinite(position) || !Number.isFinite(rawPosition)) return;
+  // Pin ownership until the view FLIP completes and reconciles once.
+  if (PageContainer?.classList.contains("FullscreenViewTransitioning")) return;
   if (!IsLyricsFocusMode()) {
-    if (PageContainer?.classList.contains("FullscreenViewTransitioning")) return;
     if (presentedFocusLines.size || PageContainer?.classList.contains("FullscreenLyricsPresenting")) {
       ResetFullscreenLyricsPresentation();
     }
@@ -927,8 +834,7 @@ const UpdateFullscreenLyricsFrame = (position: number, rawPosition: number) => {
   if (currentType !== "Line" && currentType !== "Syllable") return;
   const lines = LyricsObject.Types[currentType].Lines as LyricsLine[] | LyricsSyllable[];
   if (!lines.length) return;
-  const currentLine = GetScrollLine(lines, position) as EnhancedLyricsItem | null;
-  UpdateFullscreenLyricsPresentation(lines, currentLine, position, rawPosition);
+  UpdateFullscreenLyricsPresentation(lines, position, rawPosition);
 };
 
 /**
@@ -949,26 +855,7 @@ export const GetFullscreenLyricsTransitionTargets = (): HTMLElement[] => {
   if (!lines.length) return [];
 
   const position = getLyricsAnimationPosition(SpotifyPlayer.GetPosition(), $simpleLyricsMode.get());
-  const currentLine = GetScrollLine(lines, position) as EnhancedLyricsItem | null;
-  let anchor = ResolveFullscreenFocusAnchor(lines, currentLine, position);
-
-  // Resolve the same gap policy as the live presentation without mutating the
-  // transition tracker merely to collect FLIP targets.
-  if (!anchor) {
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      if (IsBackgroundFocusLine(line) || line.StartTime > position) continue;
-      if (line.DotLine && !IsEligibleFullscreenInterlude(lines, line, position)) continue;
-      anchor = { line, index: i, element: line.HTMLElement };
-      break;
-    }
-    if (anchor?.line.DotLine) {
-      const next = GetNearestFocusLine(lines, anchor.index, 1);
-      if (shouldAdvanceCompletedFullscreenInterlude(position, anchor.line.EndTime, next !== null)) {
-        anchor = next;
-      }
-    }
-  }
+  const anchor = ResolveFullscreenFocusAnchor(lines, position) ?? GetGapFocusAnchor(lines, position);
   if (!anchor) return [];
 
   const targets = new Set<HTMLElement>();
@@ -992,17 +879,15 @@ export const GetFullscreenLyricsTransitionTargets = (): HTMLElement[] => {
 
 const resetPlaybackDrivenPresentationState = () => {
   deferredLyricsScroll.cancel();
-  fullscreenLineTransitionTracker.reset();
-  syncLineTransitionState(null);
-  clearOutroState();
+  clearFocusRows();
   fullscreenVocalTimingCache = undefined;
   fullscreenInterludeSilenceCache = new WeakMap();
-  focusIndexLines = null;
-  focusIndices.clear();
 };
 
 Global.Event.listen("lyrics:frame", UpdateFullscreenLyricsFrame);
 Global.Event.listen("lyrics:apply", resetPlaybackDrivenPresentationState);
+Global.Event.listen("lyrics:not-apply", resetPlaybackDrivenPresentationState);
+Global.Event.listen("page:destroy", resetPlaybackDrivenPresentationState);
 Global.Event.listen("playback:songchange", resetPlaybackDrivenPresentationState);
 Global.Event.listen("song:seek", resetPlaybackDrivenPresentationState);
 
@@ -1023,269 +908,86 @@ export const GetForceScrollingPolicy = () => {
   return allowForceScrolling;
 };
 
-export function ScrollToActiveLine(ScrollSimplebar: any) {
-  if ($currentLyricsType.get() === "Static" || $currentLyricsType.get() === "None") return;
-  if (!$lyricsContainerExists.get()) return;
-  // A fullscreen view FLIP reads stable virtual-list destination boxes once and
-  // then moves only compositor carriers. Mutating scrollTop during that window
-  // changes the carriers' base coordinates underneath their active transforms,
-  // making the three focus lines bunch together and snap when WAAPI releases
-  // them. Fullscreen.ts queues one smooth reconciliation after the landing.
+function endUserScroll() {
+  if (!isUserScrolling) return;
+  isUserScrolling = false;
+  PageContainer?.querySelector(".LyricsContainer .LyricsContent")?.classList.remove("HideLineBlur");
+}
+
+export function ScrollToActiveLine(ScrollSimplebar: any, clock = readLyricsClock()) {
+  const type = $currentLyricsType.get();
+  if ((type !== "Line" && type !== "Syllable") || !$lyricsContainerExists.get()) return;
+  // A view FLIP owns the list's coordinates until the carriers land.
   if (PageContainer?.classList.contains("FullscreenViewTransitioning")) return;
-
-  // The focus stage owns scrolling while active; leave queued list handoffs
-  // intact for exit instead of scanning every lyric in a second timer loop.
+  const { positionMs, isPlaying } = clock;
   if (IsLyricsFocusMode()) {
-    // Keep the discontinuity anchor fresh: elapsed focus playback is not a
-    // seek and must not turn the queued smooth list landing into a snap.
-    lastPosition = SpotifyPlayer.GetPosition();
+    lastPosition = positionMs;
     return;
   }
 
-  const currentType = $currentLyricsType.get() as LyricsType;
-  const Lines = LyricsObject.Types[currentType]?.Lines as LyricsLine[] | LyricsSyllable[];
-  if (!Lines) return;
-
-  // Check if a force scroll was queued
-  const isForceScrollQueued = forceScrollQueued;
-  const isSmoothForceScrollQueued = smoothForceScrollQueued;
-
-  //if (Spicetify.Platform.History.location.pathname === "/IcyLyrics") {
-  const { positionMs: Position, isPlaying } = readLyricsClock();
-  const PositionOffset = 0;
-  const ProcessedPosition =
-    getLyricsAnimationPosition(Position, $simpleLyricsMode.get()) + PositionOffset;
-  const currentLine = GetScrollLine(Lines, ProcessedPosition) as EnhancedLyricsItem | null;
-
-  const allLinesNotSung = Lines.every((line: any) => line.Status === "NotSung");
-  const activeLines = Lines.filter((line: any) => line.Status === "Active");
-  const sungLines = Lines.filter((line: any) => line.Status === "Sung");
-  const oneActiveNoSung = activeLines.length === 1 && sungLines.length === 0;
-  const allLinesSung = Lines.every((line: any) => line.Status === "Sung");
-  const scrollRequest = resolveLyricsScrollRequest({
-    forceQueued: isForceScrollQueued,
-    smoothQueued: isSmoothForceScrollQueued,
+  const lines = LyricsObject.Types[type].Lines;
+  if (!lines.length || !Number.isFinite(positionMs)) return;
+  // Dragging the thumb produces neither a wheel nor a touchmove event.
+  if (ScrollSimplebar?.isDragging) {
+    handleUserScroll(ScrollSimplebar);
+    lastPosition = positionMs;
+    return;
+  }
+  const position = getLyricsAnimationPosition(positionMs, $simpleLyricsMode.get());
+  const anchor = getScrollAnchor(lines, position);
+  const request = resolveLyricsScrollRequest({
+    forceQueued: forceScrollQueued,
+    smoothQueued: smoothForceScrollQueued,
     lastLineMissing: lastLine === null,
-    pausedPositionChanged: !isPlaying && lastPosition !== Position,
-    drasticPositionChange: lastPosition !== 0 && wasDrasticPositionChange(lastPosition, Position),
+    pausedPositionChanged: !isPlaying && lastPosition !== positionMs,
+    drasticPositionChange: lastPosition !== null && wasDrasticPositionChange(lastPosition, positionMs),
   });
+  if (request && !allowForceScrolling) return;
+  lastPosition = positionMs;
 
-  if (scrollRequest) {
-    if (!allowForceScrolling) return;
-    const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-    if (!container) return;
-    isUserScrolling = false;
-    const scrollToLine = allLinesSung
-      ? Lines[Lines.length - 1]?.HTMLElement
-      : currentLine?.HTMLElement;
-    if (!scrollToLine) return;
-    deferredLyricsScroll.cancel();
-    lastLine = scrollToLine;
-    const forceScrollLineIndex = allLinesSung ? Lines.length - 1 : currentLine?._LineIndex;
-    ScrollTo(
-      container,
-      scrollToLine,
-      scrollRequest === "instant",
-      GetScrollType(),
-      forceScrollLineIndex
-    );
-    // A successful handoff consumes both queues. Keeping the superseded force
-    // request would cause an instant second scroll on the following tick.
-    forceScrollQueued = false;
-    smoothForceScrollQueued = false;
-    lastPosition = Position;
-    return;
-  }
-
-  lastPosition = Position;
-
-  if (!Lines) return;
-
-  // --- NEW: Check conditions to scroll to top ---
-
-  if (allLinesNotSung || oneActiveNoSung) {
-    /*  const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                const timeSinceLastScroll = performance.now() - lastUserScrollTime;
-                // Only auto-scroll if user hasn't scrolled recently
-                if (timeSinceLastScroll > USER_SCROLL_COOLDOWN && !isUserScrolling) {
-                    isUserScrolling = false;
-                    const lyricsContent = PageContainer?.querySelector(".LyricsContainer .LyricsContent");
-                    if (lyricsContent) {
-                        lyricsContent.classList.remove("HideLineBlur");
-                    }
-                    // Use smooth scrolling to top
-                    container.scrollTop = 0;
-                }
-                return; // Exit early after handling scroll to top
-            } */
-    if (scrolledToFirstLine) return;
-    QueueSmoothForceScroll();
-    scrolledToFirstLine = true;
-  }
-  // --- END NEW ---
-
-  // Check if all lines are sung
-
-  if (allLinesSung) {
-    /* const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                const timeSinceLastScroll = performance.now() - lastUserScrollTime;
-
-                // Only auto-scroll if user hasn't scrolled recently
-                if (timeSinceLastScroll > USER_SCROLL_COOLDOWN && !isUserScrolling) {
-                    isUserScrolling = false;
-                    // Remove HideLineBlur class when auto-scroll resumes
-                    const lyricsContent = PageContainer?.querySelector(".LyricsContainer .LyricsContent");
-                    if (lyricsContent) {
-                        lyricsContent.classList.remove("HideLineBlur");
-                    }
-                    // Get the last line element to scroll to
-                    const lastLineElement = Lines[Lines.length - 1].HTMLElement as HTMLElement;
-                    ScrollIntoCenterViewCSS(container, lastLineElement, true);
-                }
-                return;
-            } */
-    if (scrolledToLastLine) return;
-    QueueSmoothForceScroll();
-    scrolledToLastLine = true;
-  }
-
-  // Handle start of track
-  //if (Position <= POSITION_THRESHOLD) {
-  /* const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                // Use smooth scrolling to top
-                container.scrollTop = 0;
-                return;
-            } */
-  /* QueueForceScroll();
-        } */
-
-  // Handle end of track
-  /* if (ProcessedPosition >= TrackDuration - POSITION_THRESHOLD) {
-            /* const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-            if (container) {
-                // Use smooth scrolling to bottom
-                container.scrollTop = container.scrollHeight;
-                return;
-            }
-            QueueForceScroll();
-        } */
-
-  Continue(currentLine);
-
-  function Continue(currentLine: EnhancedLyricsItem | null) {
-    if (currentLine) {
-      const LineElem = currentLine?.HTMLElement as HTMLElement;
-      if (!LineElem) return;
-      const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-      if (!container) return;
-      const now = performance.now();
-      const timeSinceLastScroll = now - lastUserScrollTime;
-
-      // Throttled layout read for viewport visibility
-      const shouldRecalculateViewport =
-        now - lastViewportCheckTime > VIEWPORT_CHECK_INTERVAL ||
-        lastViewportLine !== LineElem ||
-        lastViewportContainer !== container;
-
-      if (shouldRecalculateViewport) {
-        // Check if the line is at least 5px visible within the scroll container
-        const elementOffsetTop = LineElem.offsetTop;
-        const elementBottom = elementOffsetTop + LineElem.clientHeight;
-        const viewportTop = container.scrollTop;
-        const viewportBottom = viewportTop + container.clientHeight;
-
-        const visibleTop = Math.max(elementOffsetTop, viewportTop);
-        const visibleBottom = Math.min(elementBottom, viewportBottom);
-        const visibleHeight = Math.max(0, visibleBottom - visibleTop);
-
-        // Consider the line "in viewport" if at least 5px is visible
-        lastIsLineInViewport = visibleHeight >= 5;
-        lastViewportCheckTime = now;
-        lastViewportLine = LineElem;
-        lastViewportContainer = container;
-      }
-
-      // When virtualizer is active, detached (off-screen) elements have offsetTop=0,
-      // making the standard viewport check unreliable. Use isConnected as a proxy:
-      // mounted elements are near the current scroll position (within overscan), so
-      // treating them as "in viewport" is close enough. Detached elements mean the
-      // user scrolled far away — preserve the original no-scroll behavior.
-      const isLineInViewport =
-        lastIsLineInViewport || (getLyricsVirtualizer() !== null && LineElem.isConnected);
-
-      const isSameLine = lastLine === LineElem;
-
-      /*
-                for (let i = 0; i < Lines.length; i++) {
-                    const line = Lines[i];
-                    if (line.HTMLElement) {
-                        const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
-                        if (!container) return;
-                        const LineElem = line.HTMLElement;
-                        const lineRect = LineElem.getBoundingClientRect();
-                        const containerRect = container.getBoundingClientRect();
-                        const isLineInViewport = lineRect.top >= containerRect.top && lineRect.bottom <= containerRect.bottom;
-
-                        if (!isLineInViewport) {
-                            if (!LineElem.classList.contains("NotInViewport")) LineElem.classList.add("NotInViewport")
-                        } else {
-                            if (LineElem.classList.contains("NotInViewport")) LineElem.classList.remove("NotInViewport")
-                        }
-                    }
-                } */
-
-      // If this is the first line (no previous line), force scroll without checks
-      /* if (!shouldForceScroll) {
-                    isUserScrolling = false;
-                    lastLine = LineElem;
-                    ScrollIntoCenterViewCSS(container, LineElem, true);
-                    return;
-                } */
-
-      // Only auto-scroll if BOTH conditions are met:
-      // 1. User hasn't scrolled in the last second (cooldown passed)
-      // 2. AND the active line is in viewport
-      if (timeSinceLastScroll > USER_SCROLL_COOLDOWN && isLineInViewport) {
-        // --- REVISED LOGIC for resuming auto-scroll ---
-        //const wasUserScrolling = isUserScrolling; // Capture state before changing
-        isUserScrolling = false;
-        // Remove HideLineBlur class ONLY if we were user scrolling
-        //if (wasUserScrolling) {
-        const lyricsContent = PageContainer?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent");
-        if (lyricsContent) {
-          setFrameClass(lyricsContent, "HideLineBlur", false);
-        } else {
-          console.warn(
-            "IcyLyrics: Could not find .LyricsContent in ScrollToActiveLine to remove HideLineBlur."
-          );
-        }
-        //}
-        // Scroll if the line is different from the last auto-scrolled line
-        if (!isSameLine) {
-          deferredLyricsScroll.cancel();
-          lastLine = LineElem;
-          const Scroll = () => {
-            ScrollTo(container, LineElem, false, GetScrollType(), currentLine._LineIndex);
-            scrolledToLastLine = false;
-            scrolledToFirstLine = false;
-          };
-          if (
-            Lines[currentLine._LineIndex - 1] &&
-            Lines[currentLine._LineIndex - 1].DotLine === true
-          ) {
-            deferredLyricsScroll.schedule(Scroll, 240);
-          } else {
-            Scroll();
-          }
-        }
-        // --- END REVISED LOGIC ---
-      }
+  // A jump into a short untimed gap should land near that gap, even when
+  // the old viewport is many verses away. During playback just hold still.
+  let index = anchor.index;
+  if (anchor.atEnd) index = lines.length - 1;
+  else if (index < 0 && request) {
+    index = lines.length - 1;
+    while (index > 0 && (lines[index].StartTime > position || (lines[index] as LyricsSyllable).BGLine)) {
+      index--;
     }
   }
-  //}
+  const element = lines[index]?.HTMLElement;
+  if (!element || (!request && element === lastLine && !isUserScrolling)) return;
+  const container = ScrollSimplebar?.getScrollElement() as HTMLElement;
+  if (!container) return;
+
+  if (request) {
+    endUserScroll();
+    deferredLyricsScroll.cancel();
+    lastLine = element;
+    ScrollTo(container, element, request === "instant", GetScrollType(), index);
+    forceScrollQueued = false;
+    smoothForceScrollQueued = false;
+    return;
+  }
+
+  if (isUserScrolling && performance.now() - lastUserScrollTime <= USER_SCROLL_COOLDOWN) return;
+  // Virtual wrappers are translated, so offsetTop is zero even for a visible
+  // row. Mount membership includes overscan and needs no synchronous layout.
+  if (getLyricsVirtualizer()) {
+    if (isUserScrolling && !element.isConnected && !anchor.atEnd) return;
+  } else if (!anchor.atEnd) {
+    const lineRect = element.getBoundingClientRect();
+    const bounds = container.getBoundingClientRect();
+    if (Math.min(lineRect.bottom, bounds.bottom) - Math.max(lineRect.top, bounds.top) < 5) return;
+  }
+
+  endUserScroll();
+  if (element === lastLine) return;
+  deferredLyricsScroll.cancel();
+  lastLine = element;
+  const scroll = () => ScrollTo(container, element, false, GetScrollType(), index);
+  if (lines[index - 1]?.DotLine) deferredLyricsScroll.schedule(scroll, 240);
+  else scroll();
 }
 
 // Function to queue a force scroll for the next frame
@@ -1300,31 +1002,15 @@ export function QueueSmoothForceScroll() {
 export function ResetLastLine() {
   deferredLyricsScroll.cancel();
   lastLine = null;
-  lastViewportLine = null;
-  lastViewportContainer = null;
-  lastIsLineInViewport = false;
-  lastViewportCheckTime = 0;
-  isUserScrolling = false;
+  endUserScroll();
   lastUserScrollTime = 0;
-  lastPosition = 0;
+  lastPosition = null;
   forceScrollQueued = false;
   smoothForceScrollQueued = false;
-  scrolledToLastLine = false;
-  scrolledToFirstLine = false;
-  // Also disconnect observer on reset if needed, though setup handles disconnect now
-  // lyricsContentObserver.disconnect();
 }
 
-// --- NEW: Cleanup Function ---
 export function CleanupScrollEvents() {
-  deferredLyricsScroll.cancel();
+  ResetLastLine();
   scrollEventBindings.dispose();
-  // Disconnect observer
-  lyricsContentObserver?.disconnect();
-  forceScrollQueued = false; // Reset force scroll queue
-  smoothForceScrollQueued = false;
-  scrolledToLastLine = false;
-  scrolledToFirstLine = false;
-  // console.log("IcyLyrics scroll events cleaned up.");
+  lyricsContentObserver.disconnect();
 }
-// --- END NEW ---

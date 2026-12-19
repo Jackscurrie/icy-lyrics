@@ -21,13 +21,13 @@ function DraftSongArtwork({ group }: { group: CreatorDraftSongGroup }) {
   useEffect(() => {
     if (initial && !failedUrl) return;
     let cancelled = false;
-    void recoverDraftArtwork(group.uri, failedUrl).then((cover) => {
+    void recoverDraftArtwork(group.uri, failedUrl, group.drafts.map(draft => draft.id)).then((cover) => {
       if (!cancelled) setCoverUrl(cover);
     }).catch(() => {
       if (!cancelled) setCoverUrl("");
     });
     return () => { cancelled = true; };
-  }, [group.uri, initial, failedUrl]);
+  }, [group.uri, group.drafts, initial, failedUrl]);
 
   return coverUrl ? <img src={coverUrl} alt="" onError={() => {
     setCoverUrl("");
@@ -44,11 +44,13 @@ interface CreatorDraftLibraryProps {
   onClose: () => void;
 }
 
+let draftDateFormat: Intl.DateTimeFormat | undefined;
 function draftDate(record: CreatorDraftRecord): string {
-  return new Intl.DateTimeFormat(undefined, {
+  draftDateFormat ??= new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
-  }).format(new Date(record.updatedAt));
+  });
+  return draftDateFormat.format(record.updatedAt);
 }
 
 export default function CreatorDraftLibrary({

@@ -1,32 +1,39 @@
-const BlobURLCache = new Map<string, { blobUrl: string; expiresAt: number }>();
+const cache = new Map<string, { blobUrl: string; expiresAt: number }>();
+const pending = new Map<string, Promise<string | null>>();
+const MAX_COVERS = 24;
+const TTL = 60 * 60 * 1000;
+
+function evict(url: string) {
+  const entry = cache.get(url);
+  if (!entry) return;
+  URL.revokeObjectURL(entry.blobUrl);
+  cache.delete(url);
+}
+
+async function loadCover(url: string) {
+  const response = await fetch(url);
+  if (!response.ok) return null;
+  const blobUrl = URL.createObjectURL(await response.blob());
+  if (cache.size >= MAX_COVERS) evict(cache.keys().next().value!);
+  cache.set(url, { blobUrl, expiresAt: Date.now() + TTL });
+  return blobUrl;
+}
 
 export default async function BlobURLMaker(url: string): Promise<string | null> {
   if (!url) throw new Error("IcyLyrics: BlobURLMaker: url missing");
-  const existingBlobURL = BlobURLCache.get(url);
-  if (existingBlobURL) {
-    const expiresAt = existingBlobURL.expiresAt;
-    if (expiresAt < Date.now()) {
-      BlobURLCache.delete(url);
-    }
-    return existingBlobURL.blobUrl;
+  const cached = cache.get(url);
+  if (cached && cached.expiresAt > Date.now()) {
+    cache.delete(url);
+    cache.set(url, cached);
+    return cached.blobUrl;
   }
-  try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      return null;
-    }
+  if (cached) evict(url);
 
-    const blob = await response.blob();
-    const blobUrl = URL.createObjectURL(blob);
-
-    const expiresAt = Date.now() + 1000 * 60 * 60;
-    BlobURLCache.set(url, {
-      blobUrl,
-      expiresAt,
-    });
-    return blobUrl;
-  } catch (error) {
-    console.error("Error fetching and converting to blob URL:", error);
-    throw error;
+  // Artwork, the sidebar and fullscreen may all open on the same track.
+  let task = pending.get(url);
+  if (!task) {
+    task = loadCover(url).finally(() => pending.delete(url));
+    pending.set(url, task);
   }
+  return task;
 }

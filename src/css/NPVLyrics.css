@@ -280,7 +280,7 @@
   display: none !important;
 }
 
-/* Side paddings tuned for the narrow sidebar (pattern: PiP overrides). */
+/* Side paddings tuned for the narrow sidebar. */
 #IcyLyricsNPVCard #IcyLyricsPage.CardMode {
   --LyricsLeftSidePadding: clamp(0.75rem, 6cqw, 1.75rem) !important;
   --LyricsRightSidePadding: clamp(0.75rem, 6cqw, 1.75rem) !important;

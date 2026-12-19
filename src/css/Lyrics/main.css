@@ -60,21 +60,8 @@
   --SL-LyricsContent_MaskTopPadding: 32px;
 }
 
-.icy-pip-wrapper #IcyLyricsPage .LyricsContainer .LyricsContent:has(.LyricsNotice) {
-  -webkit-mask-image: none;
-  mask-image: none;
-}
-
 #IcyLyricsPage .LyricsContainer .LyricsContent:not(:has(.LyricsNotice)) * {
   font-weight: 700 !important;
-}
-
-.icy-pip-wrapper #IcyLyricsPage .LyricsContainer .LyricsContent {
-  /* Compact sizing tuned for the popup: comfortably readable at the default
-     popup size (the floor dominates here, since the popup container is
-     narrow), scales with width, and is capped so very wide popups don't end
-     up with oversized text. */
-  --DefaultLyricsSize: clamp(1.7rem, calc(1cqw * 5.5), 2.6rem);
 }
 
 /* #IcyLyricsPage.Fullscreen.MinimalLyricsMode .LyricsContainer .LyricsContent {

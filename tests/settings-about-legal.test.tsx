@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { ProjectVersion } from "../project/config.ts";
 import AboutLegalSection, {
   ICY_LYRICS_LEGAL_URL,
   SPICY_LYRICS_SOURCE_URL,
@@ -9,6 +10,7 @@ describe("desktop Settings legal attribution", () => {
   it("shows both copyright notices, license terms, disclaimer, and links", () => {
     const markup = renderToStaticMarkup(<AboutLegalSection query="" sectionFilter="All" />);
 
+    expect(markup).toContain(`Icy Lyrics ${ProjectVersion}`);
     expect(markup).toContain("Copyright © 2026 Jackscurrie");
     expect(markup).toContain("Modified in 2026 from Spicy Lyrics");
     expect(markup).toContain("GNU AGPL v3-or-later");

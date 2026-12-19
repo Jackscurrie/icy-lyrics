@@ -7,6 +7,8 @@ import {
 import { Maid } from "../../modules/Maid.ts";
 import { FullscreenDeferredWorkGate } from "../FullscreenPresentation.ts";
 import Logger from "../Logger.ts";
+import { $lyricsViewportVisible } from "../stores.ts";
+import { setFrameClass } from "../DOM/FrameWrites.ts";
 
 // Gap scale factors relative to 1cqw (containerWidth / 100).
 // Gap is baked into each wrapper's padding-bottom so items can have
@@ -38,6 +40,8 @@ class LyricsVirtualizer {
   // own translate/scale/word transforms remain completely untouched.
   private _carriers: (HTMLElement | null)[] = [];
   private _mountedIndices = new Set<number>();
+  private _mountedOrder: number[] | null = null;
+  private _virtualWindow = new Set<number>();
   private _virtualContainer: HTMLElement | null = null;
   private _scrollEl: HTMLElement | null = null;
 
@@ -54,10 +58,6 @@ class LyricsVirtualizer {
 
   private _resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // RAF handle used to coalesce multiple ResizeObserver entries into one _willUpdate()
-  // call per frame.
-  private _resizeRAF: ReturnType<typeof requestAnimationFrame> | null = null;
-
   // Last observed clientWidth of the scroll element.
   private _containerWidth = 0;
 
@@ -68,9 +68,6 @@ class LyricsVirtualizer {
 
   // ResizeObserver dedicated to tracking clientWidth changes on the scroll element.
   private _widthObserver: ResizeObserver | null = null;
-
-  // MutationObserver that watches class attribute changes on musical-line elements.
-  private _classObserver: MutationObserver | null = null;
 
   // Permanent spacer appended after the virtual container so the last item can
   // always be scrolled to center without temporarily inflating container height.
@@ -85,7 +82,6 @@ class LyricsVirtualizer {
   private _presentationRemeasureGate = new FullscreenDeferredWorkGate();
 
   private _maid: Maid | null = null;
-  private _lastVirtualWindowSignature = "";
 
   // Pending verification rAF for scrollToIndex. Programmatic scroll targets a
   // position from measurementsCache, but unmounted items only have _estimateSize,
@@ -104,7 +100,7 @@ class LyricsVirtualizer {
   private _converging = false;
 
   // Re-entry guard for _onVirtualizerChange. TanStack's resizeItem calls onChange
-  // synchronously on a non-zero size delta, so v.measureElement() inside the mount
+  // synchronously on a non-zero size delta, so a resize inside the mount
   // loop can recurse back in; without this guard the outer loop's stale items
   // snapshot would overwrite correct transforms set by the inner call.
   private _inOnChange = false;
@@ -112,6 +108,17 @@ class LyricsVirtualizer {
 
   setOnNewElementMounted(cb: (() => void) | null): void {
     this._onNewElementMounted = cb;
+  }
+
+  // The animator traverses rows in document order. Rebuild only on mount
+  // changes, including pinned focus rows outside TanStack's scroll window.
+  getMountedOrder(): readonly number[] | null {
+    if (!this._virtualizer) return null;
+    return this._mountedOrder ??= [...this._mountedIndices].sort((a, b) => a - b);
+  }
+
+  getPresentationIndices(): ReadonlySet<number> {
+    return this._presentationIndices;
   }
 
   private _isNextBgLine(index: number): boolean {
@@ -143,10 +150,24 @@ class LyricsVirtualizer {
     return h + this._itemGap(index);
   };
 
-  // offsetHeight is the most reliable measurement: it reflects the true rendered
-  // layout height and is unaffected by translateY, scrollTop, or paint clipping.
-  private _measureHeight(el: HTMLElement): number {
-    return el.offsetHeight;
+  // Read all layout before applying any size changes. TanStack notifies
+  // synchronously, so hold reconciliation until the *whole* batch is applied.
+  // resizeItem avoids registering a second independent ResizeObserver with
+  // measureElement that would overwrite pinned focus rows with zero heights.
+  private _measureRows(v: Virtualizer<HTMLElement, HTMLElement>, indices: number[]): void {
+    if (!indices.length || this._presentationRemeasureGate.isPending) return;
+    // The scroll-end timer can fire after the page has been hidden. Never
+    // cache the zero heights of a minimized or detached viewport.
+    if (!this._scrollEl?.clientWidth) return;
+    const heights = indices.map(index => this._wrappers[index]!.offsetHeight);
+    const nested = this._inOnChange;
+    this._inOnChange = true;
+    try {
+      for (let i = 0; i < indices.length; i++) v.resizeItem(indices[i], heights[i]);
+    } finally {
+      this._inOnChange = nested;
+    }
+    if (!nested && this._onChangePending) this._onVirtualizerChange(v);
   }
 
   private _remeasureVisible(): void {
@@ -157,30 +178,24 @@ class LyricsVirtualizer {
       mountedCount: this._mountedIndices.size,
       containerWidth: this._containerWidth,
     });
-    let changed = false;
+    const indices: number[] = [];
     for (const idx of this._mountedIndices) {
       if (this._presentationIndices.has(idx)) continue;
       const wrapper = this._wrappers[idx];
       if (!wrapper?.isConnected) continue;
       // The gap is computed in pixels from _containerWidth and the line's
       // current classList. Both can change without the wrapper itself being
-      // resized (window resize, Active toggle while disconnected from the
-      // class-observer subtree). Refresh padding before measuring so the
+      // resized (window resize, Active toggle while disconnected).
+      // Refresh padding before measuring so the
       // offsetHeight reading is not contaminated by a stale gap.
       const gap = this._itemGap(idx);
       const prevPad = parseFloat(wrapper.style.paddingBottom) || 0;
       if (Math.abs(prevPad - gap) >= 0.5) {
         wrapper.style.paddingBottom = `${gap}px`;
       }
-      v.measureElement(wrapper);
-      changed = true;
+      indices.push(idx);
     }
-    if (changed) {
-      virtualizerLogger.debug("Remeasure pass updated virtualizer layout");
-      v._willUpdate();
-    } else {
-      virtualizerLogger.debug("Remeasure pass completed with no changes");
-    }
+    this._measureRows(v, indices);
   }
 
   public remeasure(): void {
@@ -196,7 +211,9 @@ class LyricsVirtualizer {
       this._presentationRemeasureGate.cancel();
       const host = this._scrollEl?.closest<HTMLElement>(".LyricsContent");
       if (!host) return;
-      const stage = document.createElement("div");
+      // Reattach the existing stage after a temporary page handoff. A
+      // replacement would strand its carriers when the indices are unchanged.
+      const stage = this._presentationStage ?? document.createElement("div");
       stage.className = "FullscreenLyricsFocusStage";
       stage.setAttribute("aria-live", "off");
       host.appendChild(stage);
@@ -205,6 +222,7 @@ class LyricsVirtualizer {
       return;
     }
 
+    if (!this._presentationStage && !this._presentationIndices.size) return;
     if (deferRemeasure) {
       this.deferPresentationRemeasure();
     } else {
@@ -217,9 +235,13 @@ class LyricsVirtualizer {
     this._scrollEl
       ?.closest<HTMLElement>("#IcyLyricsPage")
       ?.classList.remove("FullscreenLyricsPresenting");
-    if (!deferRemeasure) {
-      this._virtualizer?._willUpdate();
-      requestAnimationFrame(() => this._remeasureVisible());
+    const v = this._virtualizer;
+    if (!deferRemeasure && v) {
+      requestAnimationFrame(() => {
+        if (v !== this._virtualizer || this.isPresentationMode()) return;
+        this._remeasureVisible();
+        this._onVirtualizerChange(v);
+      });
     }
   }
 
@@ -236,10 +258,6 @@ class LyricsVirtualizer {
     if (this._resizeDebounceTimer !== null) {
       clearTimeout(this._resizeDebounceTimer);
       this._resizeDebounceTimer = null;
-    }
-    if (this._resizeRAF !== null) {
-      cancelAnimationFrame(this._resizeRAF);
-      this._resizeRAF = null;
     }
     this._setConverging(false);
   }
@@ -279,25 +297,34 @@ class LyricsVirtualizer {
       const element = this._allElements[index];
       const wrapper = this._getOrCreateWrapper(index);
       const carrier = this._getOrCreateCarrier(index);
-      if (element) {
-        delete element.dataset.fullscreenFocusIndex;
-        carrier.classList.remove("FullscreenLyricsFocusCarrier");
-        carrier.appendChild(element);
-        wrapper.appendChild(carrier);
+      delete element.dataset.fullscreenFocusIndex;
+      carrier.classList.remove("FullscreenLyricsFocusCarrier");
+      wrapper.appendChild(carrier);
+      if (this._virtualWindow.has(index)) {
+        this._resizeObserver?.observe(wrapper, { box: "border-box" });
+      } else {
+        // Hidden lists do not scroll in focus mode. Retaining released rows
+        // here would eventually mount every lyric in a long song.
+        wrapper.remove();
+        this._mountedIndices.delete(index);
+        this._mountedOrder = null;
       }
-      this._resizeObserver?.observe(wrapper);
-      if (wrapper.isConnected) this._virtualizer?.measureElement(wrapper);
     }
 
-    // Append in document order. appendChild also reorders elements that were
-    // already in the stage, which makes background-vocal stacking stable.
+    // Keep existing carriers in place. Moving a retained subtree can restart
+    // animations and invalidate layout on every word during a line change.
+    let before: HTMLElement | null = null;
     [...next]
-      .sort((a, b) => a - b)
+      .sort((a, b) => b - a)
       .forEach((index) => {
         const element = this._allElements[index];
         if (!element) return;
         const wrapper = this._getOrCreateWrapper(index);
         const carrier = this._getOrCreateCarrier(index);
+        if (carrier.parentElement === stage) {
+          before = carrier;
+          return;
+        }
         const measurement = this._virtualizer?.measurementsCache[index] as
           | { start: number }
           | undefined;
@@ -305,11 +332,14 @@ class LyricsVirtualizer {
           wrapper.style.transform = `translateY(${Math.round(measurement?.start ?? 0)}px)`;
           this._virtualContainer.appendChild(wrapper);
           this._mountedIndices.add(index);
+          this._mountedOrder = null;
+          this._onNewElementMounted?.();
         }
         this._resizeObserver?.unobserve(wrapper);
         element.dataset.fullscreenFocusIndex = String(index);
         carrier.classList.add("FullscreenLyricsFocusCarrier");
-        stage.appendChild(carrier);
+        stage.insertBefore(carrier, before);
+        before = carrier;
       });
 
     this._presentationIndices = next;
@@ -327,10 +357,8 @@ class LyricsVirtualizer {
       const wrapper = this._getOrCreateWrapper(index);
       const carrier = this._getOrCreateCarrier(index);
       carrier.classList.remove("FullscreenLyricsFocusCarrier");
-      carrier.appendChild(element);
       wrapper.appendChild(carrier);
-      this._resizeObserver?.observe(wrapper);
-      if (wrapper.isConnected) this._virtualizer?.measureElement(wrapper);
+      this._resizeObserver?.observe(wrapper, { box: "border-box" });
     }
     this._presentationIndices.clear();
   }
@@ -409,7 +437,7 @@ class LyricsVirtualizer {
     if (this._presentationRemeasureGate.isPending) return;
     // The hidden list is deliberately pinned while animator nodes belong to
     // the focus stage. Exit/resize performs the necessary reconciliation.
-    if (this.isPresentationMode()) return;
+    if (this.isPresentationMode() || !$lyricsViewportVisible.get()) return;
     const v = this._virtualizer;
     const el = this._scrollEl;
     if (!v || !el) return;
@@ -512,10 +540,6 @@ class LyricsVirtualizer {
         clearTimeout(this._scrollEndTimer);
         this._scrollEndTimer = null;
       }
-      if (this._resizeRAF !== null) {
-        cancelAnimationFrame(this._resizeRAF);
-        this._resizeRAF = null;
-      }
     });
     this._allElements = lineElements;
     this._wrappers = Array.from({ length: lineElements.length }, () => null);
@@ -533,73 +557,23 @@ class LyricsVirtualizer {
         if (this._presentationRemeasureGate.isPending) return;
         const v = this._virtualizer;
         if (!v) return;
-        // When minimized the scroll element collapses to 0×0 and every wrapper fires
-        // with 0 offsetHeight; caching those zeros corrupts the cache so on restore all
-        // items land at start=0. Only write measurements when the container is rendered.
-        if (this._scrollEl && this._scrollEl.clientWidth === 0) {
-          virtualizerLogger.debug("Skipping resize measure: container width is zero");
-          return;
-        }
-        let changed = false;
+        const indices: number[] = [];
         for (const entry of entries) {
           const el = entry.target as HTMLElement;
-          if (!el.isConnected) continue;
-          const indexAttr = el.getAttribute("data-index");
-          if (indexAttr === null) continue;
-          if (this._presentationIndices.has(Number(indexAttr))) continue;
-          v.measureElement(el);
-          changed = true;
-        }
-        if (changed && this._resizeRAF === null) {
-          this._resizeRAF = requestAnimationFrame(() => {
-            this._resizeRAF = null;
-            if (this._virtualizer === v) {
-              virtualizerLogger.debug("ResizeObserver scheduled virtualizer update");
-              v._willUpdate();
-            }
-          });
-        }
-      })
-    );
-
-    this._classObserver = this._maid!.Give(
-      new MutationObserver((mutations) => {
-        if (this._presentationRemeasureGate.isPending) return;
-        const v = this._virtualizer;
-        if (!v) return;
-        let changed = false;
-        for (const mutation of mutations) {
-          const el = mutation.target as HTMLElement;
-          const index = this._allElements.indexOf(el);
-          if (index === -1) continue;
-          const wrapper = this._wrappers[index];
-          if (!wrapper?.isConnected) continue;
+          const index = Number(el.dataset.index);
+          if (this._wrappers[index] !== el || !el.isConnected || this._presentationIndices.has(index)) continue;
+          // Opening and closing musical lines change both height and gap.
+          // Only those rows need reconciliation, not every animated word
+          // class in the virtual container.
           const gap = this._itemGap(index);
-          const prev = parseFloat(wrapper.style.paddingBottom) || 0;
-          if (Math.abs(gap - prev) >= 0.5) {
-            wrapper.style.paddingBottom = `${gap}px`;
-            v.measureElement(wrapper);
-            changed = true;
+          if (Math.abs(gap - (parseFloat(el.style.paddingBottom) || 0)) >= 0.5) {
+            el.style.paddingBottom = `${gap}px`;
           }
+          indices.push(index);
         }
-        if (changed && this._resizeRAF === null) {
-          this._resizeRAF = requestAnimationFrame(() => {
-            this._resizeRAF = null;
-            if (this._virtualizer === v) {
-              virtualizerLogger.debug("Class mutation scheduled virtualizer update");
-              v._willUpdate();
-            }
-          });
-        }
+        this._measureRows(v, indices);
       })
     );
-    // Single subtree observer on the virtual container rather than one per element:
-    // only mounted elements live there, so it scopes to where gap updates matter.
-    this._classObserver.observe(virtualContainer, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["class"],
-    });
 
     this._virtualizer = new Virtualizer<HTMLElement, HTMLElement>({
       count: lineElements.length,
@@ -611,15 +585,18 @@ class LyricsVirtualizer {
       observeElementRect,
       observeElementOffset,
       onChange: (v) => this._onVirtualizerChange(v),
-      measureElement: this._measureHeight,
     });
+    const owner = this._virtualizer;
+    this._maid.Give(owner._didMount());
 
     scrollEl.scrollTop = 0;
     virtualizerLogger.debug("Scroll position reset to top during init");
     this._virtualizer._willUpdate();
 
     requestAnimationFrame(() => {
+      if (owner !== this._virtualizer) return;
       requestAnimationFrame(() => {
+        if (owner !== this._virtualizer) return;
         if (this._presentationRemeasureGate.isPending) return;
         const v = this._virtualizer;
         if (!v || !this._scrollEl) return;
@@ -672,8 +649,8 @@ class LyricsVirtualizer {
         }
         if (this._spacer) this._spacer.style.height = `${el.clientHeight / 2}px`;
         if (Math.abs(newWidth - this._containerWidth) < 1) {
-          // Width unchanged, but a height-only resize (vertical-only window resize,
-          // PIP) still changes the visible window. The early return would otherwise
+          // Width unchanged, but a height-only resize still changes the
+          // visible window. The early return would otherwise
           // swallow it until the watchdog catches up; respond immediately here.
           if (Math.abs(el.clientHeight - this._containerHeight) >= 1) {
             virtualizerLogger.debug("Container height changed (width stable)", {
@@ -722,6 +699,7 @@ class LyricsVirtualizer {
       if (document.hidden) return;
       virtualizerLogger.debug("Visibility restored; forcing remeasure cycle");
       requestAnimationFrame(() => {
+        if (owner !== this._virtualizer) return;
         if (this._presentationRemeasureGate.isPending) return;
         const v = this._virtualizer;
         if (!v || !this._scrollEl) return;
@@ -789,7 +767,7 @@ class LyricsVirtualizer {
 
     if (this._inOnChange) {
       // Re-entered from a sync resizeItem → notify chain triggered by our
-      // own v.measureElement() call. Skip the inner pass and let the outer
+      // own measurement pass. Skip the inner pass and let the outer
       // call re-run with a fresh items snapshot once it finishes.
       this._onChangePending = true;
       return;
@@ -811,103 +789,48 @@ class LyricsVirtualizer {
     if (!this._virtualContainer) return;
 
     const totalSize = v.getTotalSize();
-    this._virtualContainer.style.height = `${totalSize}px`;
+    const height = `${totalSize}px`;
+    if (this._virtualContainer.style.height !== height) this._virtualContainer.style.height = height;
 
     const items = v.getVirtualItems();
-    // Focus-stage items remain pinned with their previous valid measurements;
-    // their live children are temporarily outside these wrappers.
-    const nextVisible = new Set([...items.map((i) => i.index), ...this._presentationIndices]);
-    const firstVisible = items[0]?.index ?? -1;
-    const lastVisible = items[items.length - 1]?.index ?? -1;
-    const signature = `${firstVisible}:${lastVisible}:${items.length}:${totalSize}`;
-    if (signature !== this._lastVirtualWindowSignature) {
-      this._lastVirtualWindowSignature = signature;
-      virtualizerLogger.debug("Visible window updated", {
-        firstVisible,
-        lastVisible,
-        visibleCount: items.length,
-        totalSize,
-      });
-    }
+    this._virtualWindow.clear();
+    for (const { index } of items) this._virtualWindow.add(index);
 
-    const toUnmount: number[] = [];
-    for (const idx of this._mountedIndices) {
-      if (!nextVisible.has(idx)) toUnmount.push(idx);
-    }
-    for (const idx of toUnmount) {
-      const wrapper = this._wrappers[idx];
+    for (const index of this._mountedIndices) {
+      if (this._virtualWindow.has(index) || this._presentationIndices.has(index)) continue;
+      const wrapper = this._wrappers[index];
       if (wrapper) {
-        // Sync the cached size to the line's current classList before unmounting.
-        // The animator may have flipped Active/Sung since the wrapper was rendered,
-        // and the MutationObserver only fires for elements still in the subtree (and
-        // only as a microtask). Recomputing the gap here makes the cache match what a
-        // remount would render, so re-entry doesn't misalign following items by the
-        // stale dot-line height. We do NOT mutate classList — the animator owns
-        // Active/Sung, and stripping Active flashes the line collapsed on remount.
-        const gap = this._itemGap(idx);
-        const prevPad = parseFloat(wrapper.style.paddingBottom) || 0;
-        if (Math.abs(prevPad - gap) >= 0.5) {
-          wrapper.style.paddingBottom = `${gap}px`;
-        }
-        v.measureElement(wrapper);
-        if (this._resizeRAF === null) {
-          this._resizeRAF = requestAnimationFrame(() => {
-            this._resizeRAF = null;
-            if (this._virtualizer === v) {
-              virtualizerLogger.debug("Unmount pass scheduled virtualizer update");
-              v._willUpdate();
-            }
-          });
-        }
         this._resizeObserver?.unobserve(wrapper);
-        wrapper.parentElement?.removeChild(wrapper);
+        wrapper.remove();
       }
-      this._mountedIndices.delete(idx);
+      this._mountedIndices.delete(index);
+      this._mountedOrder = null;
     }
 
-    let didMeasure = false;
+    const toMeasure: number[] = [];
     for (const item of items) {
-      const wrapper = this._getOrCreateWrapper(item.index);
-      const gap = this._itemGap(item.index);
-      const prevPad = parseFloat(wrapper.style.paddingBottom) || 0;
-      if (Math.abs(prevPad - gap) >= 0.5) {
-        wrapper.style.paddingBottom = `${gap}px`;
-      }
-      wrapper.style.transform = `translateY(${Math.round(item.start)}px)`;
+      const index = item.index;
+      const wrapper = this._getOrCreateWrapper(index);
+      const transform = `translateY(${Math.round(item.start)}px)`;
+      if (wrapper.style.transform !== transform) wrapper.style.transform = transform;
+      if (this._mountedIndices.has(index)) continue;
 
-      if (this._presentationIndices.has(item.index)) {
-        if (!this._mountedIndices.has(item.index)) {
-          this._virtualContainer.appendChild(wrapper);
-          this._mountedIndices.add(item.index);
-        }
-        this._resizeObserver?.unobserve(wrapper);
-        continue;
-      }
-
-      if (!this._mountedIndices.has(item.index)) {
-        this._virtualContainer.appendChild(wrapper);
-        this._mountedIndices.add(item.index);
-        this._resizeObserver?.observe(wrapper);
-        // Measure immediately on mount so start offsets are corrected in the same frame.
-        v.measureElement(wrapper);
-        didMeasure = true;
-        this._onNewElementMounted?.();
-      } else if (Math.abs(prevPad - gap) >= 0.5) {
-        // Gap changes alter wrapper height without necessarily triggering a ResizeObserver
-        // callback quickly enough for this pass.
-        v.measureElement(wrapper);
-        didMeasure = true;
+      const gap = this._itemGap(index);
+      wrapper.style.paddingBottom = `${gap}px`;
+      this._virtualContainer.appendChild(wrapper);
+      this._mountedIndices.add(index);
+      this._mountedOrder = null;
+      if (!this._presentationIndices.has(index)) {
+        this._resizeObserver?.observe(wrapper, { box: "border-box" });
+        toMeasure.push(index);
       }
     }
-    if (didMeasure && this._resizeRAF === null) {
-      this._resizeRAF = requestAnimationFrame(() => {
-        this._resizeRAF = null;
-        if (this._virtualizer === v) {
-          virtualizerLogger.debug("Mount pass scheduled virtualizer update");
-          v._willUpdate();
-        }
-      });
-    }
+    if (!toMeasure.length) return;
+    this._onNewElementMounted?.();
+    // During a manual scroll the observer measures new rows before paint,
+    // without forcing synchronous layout in the scroll handler. Explicit
+    // jumps and initial mount need the final coordinates immediately.
+    if (!v.isScrolling || this._converging) this._measureRows(v, toMeasure);
   }
 
   getVirtualizer(): Virtualizer<HTMLElement, HTMLElement> | null {
@@ -1067,11 +990,7 @@ class LyricsVirtualizer {
       });
     }
 
-    if (instant) {
-      scrollEl.classList.add("InstantScroll");
-    } else {
-      scrollEl.classList.remove("InstantScroll");
-    }
+    setFrameClass(scrollEl, "InstantScroll", instant);
 
     // The scroll element has `scroll-behavior: smooth !important` (Simplebar.css),
     // relaxed via `.InstantScroll` — but that class can race with style recalc. Under
@@ -1082,6 +1001,12 @@ class LyricsVirtualizer {
       top: finalScrollTop,
       behavior: instant ? "instant" : "auto",
     });
+    // A smooth scroll intentionally starts at the old position. Treating
+    // this as clamping would restart the browser's easing every frame.
+    if (!instant) {
+      this._setConverging(false);
+      return;
+    }
     // Read back: the browser clamps scrollTop to (scrollHeight - clientHeight),
     // and the spacer-padded scrollHeight may not be tall enough on retry 0 when
     // most items are still estimated.
@@ -1096,7 +1021,7 @@ class LyricsVirtualizer {
     // arguments are evaluated at the call site, so building this payload cost a
     // forced style recalc (getComputedStyle) plus five layout reads on EVERY
     // retry — up to 31 per scroll — even with developer mode off. Sitting between
-    // the scrollTo() above and the measureElement() reads below, that turned the
+    // the scrollTo() above and the row measurements below, that turned the
     // convergence chain into sustained layout thrash while the lyrics render.
     if (virtualizerLogger.isEnabled) {
       const scrollHeight = scrollEl.scrollHeight;
@@ -1144,7 +1069,10 @@ class LyricsVirtualizer {
         const drift = fresh
           ? Math.abs(fresh.start - itemStart) + Math.abs(fresh.size - itemSize)
           : 0;
-        const wasClamped = Math.abs(observedScrollTop - finalScrollTop) > 1;
+        // A clamped last line cannot move any further until the height
+        // changes. Retry only if additional scroll range actually appeared.
+        const wasClamped = observedScrollTop + 1 < finalScrollTop &&
+          scrollEl.scrollHeight - viewportHeight > observedScrollTop + 1;
         // By now the issued scroll has fired and onChange remounted the window, so
         // this reflects the post-scroll state.
         const targetMounted = this._mountedIndices.has(index);
@@ -1184,7 +1112,10 @@ class LyricsVirtualizer {
     // (which would make _setConverging(true) a no-op and never install the hook).
     this._converging = false;
     this._presentationRemeasureGate.cancel();
-    this.setPresentationMode(false);
+    this._presentationStage?.remove();
+    this._presentationStage = null;
+    this._presentationIndices.clear();
+    this._scrollEl?.closest<HTMLElement>("#IcyLyricsPage")?.classList.remove("FullscreenLyricsPresenting");
     this._maid?.Destroy();
     this._maid = null;
     this._scrollEl = null;
@@ -1192,14 +1123,7 @@ class LyricsVirtualizer {
     this._widthObserver = null;
     this._containerWidth = 0;
     this._containerHeight = 0;
-    this._classObserver = null;
     this._spacer = null;
-
-    try {
-      (this._virtualizer as any)._cleanup?.();
-    } catch {
-      // Ignore — method is private / may not exist in all versions.
-    }
 
     for (const idx of this._mountedIndices) {
       this._wrappers[idx]?.parentElement?.removeChild(this._wrappers[idx]!);
@@ -1209,13 +1133,14 @@ class LyricsVirtualizer {
     this._wrappers = [];
     this._carriers = [];
     this._mountedIndices.clear();
-    this._lastVirtualWindowSignature = "";
+    this._mountedOrder = null;
+    this._virtualWindow.clear();
     this._virtualContainer = null;
     if (this._resizeDebounceTimer !== null) {
       clearTimeout(this._resizeDebounceTimer);
       this._resizeDebounceTimer = null;
     }
-    this._onNewElementMounted = null;
+    // The animator subscribes once for the lifetime of this singleton.
   }
 }
 

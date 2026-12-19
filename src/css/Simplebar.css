@@ -231,7 +231,7 @@
   bottom: 5px;
 }
 
-#IcyLyricsPage .ScrollbarScrollable.hide-scrollbar .simplebar-track {
+#IcyLyricsPage .LyricsContainer:not(:hover) .ScrollbarScrollable:not(.simplebar-dragging) .simplebar-track {
   opacity: 0;
 }
 

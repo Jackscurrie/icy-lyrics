@@ -1,20 +1,25 @@
 import cyrillicToLatin from "cyrillic-romanization";
-import { franc } from "franc-all";
-import Kuroshiro from "kuroshiro";
-import langs from "langs";
 import { RetrievePackage } from "../ImportPackage.ts";
 import * as KuromojiAnalyzer from "./KuromojiAnalyzer.ts";
 import Logger from "../Logger.ts";
 import { normalizeLyricsSchema } from "./schema.ts";
 
-// Constants
-const RomajiConverter = new Kuroshiro();
-const RomajiPromise = RomajiConverter.init(KuromojiAnalyzer);
-// The package runtime is loaded lazily from a remote module. Attach a rejection
-// handler immediately so offline startup/test environments do not produce an
-// unhandled rejection; callers that actually need Japanese still await the
-// original promise and receive the failure normally.
-void RomajiPromise.catch(() => undefined);
+// Build the Japanese dictionaries only for lyrics that need them. A rejected
+// initialization must not permanently poison future requests after reconnect.
+async function createRomajiConverter() {
+  const { default: Kuroshiro } = await import("kuroshiro");
+  const converter = new Kuroshiro();
+  await converter.init(KuromojiAnalyzer);
+  return converter;
+}
+
+let romajiPromise: ReturnType<typeof createRomajiConverter> | undefined;
+function getRomajiConverter() {
+  return romajiPromise ??= createRomajiConverter().catch((error) => {
+    romajiPromise = undefined;
+    throw error;
+  });
+}
 
 const romanizationLogger = new Logger("Lyrics Romanization");
 
@@ -43,17 +48,15 @@ const ItemGreekTest = GreekTextTest;
 const ResidualScriptTest =
   /[぀-ヿ一-鿿가-힯ᄀ-ᇿ㄰-㆏Ѐ-ԯͰ-Ͽἀ-῿]/;
 
-// Load Packages
-RetrievePackage("pinyin", "4.0.0", "mjs")
-  .catch(() => {});
-
-RetrievePackage("aromanize", "1.0.0", "js")
-  .catch(() => {});
-
-RetrievePackage("GreekRomanization", "1.0.0", "js")
-  .catch(() => {});
-
 type RomanizationBranch = "Japanese" | "Chinese" | "Korean" | "Cyrillic" | "Greek";
+
+const scriptTests: Record<RomanizationBranch, RegExp> = {
+  Japanese: ItemJapaneseTest,
+  Chinese: ItemChineseTest,
+  Korean: ItemKoreanTest,
+  Cyrillic: ItemCyrillicTest,
+  Greek: ItemGreekTest,
+};
 
 // Priority order used both for detection and for composing converters per item.
 const SCRIPT_PRIORITY: RomanizationBranch[] = [
@@ -65,6 +68,7 @@ const SCRIPT_PRIORITY: RomanizationBranch[] = [
 ];
 
 type RomanizationPackages = {
+  romaji?: Awaited<ReturnType<typeof createRomajiConverter>>;
   aromanize?: any;
   pinyin?: any;
   greekRomanization?: any;
@@ -101,9 +105,9 @@ const loadPackagesForScripts = async (
   scripts: RomanizationBranch[]
 ): Promise<RomanizationPackages> => {
   const packages: RomanizationPackages = {};
-  for (const script of scripts) {
+  await Promise.all(scripts.map(async (script) => {
     if (script === "Japanese") {
-      await RomajiPromise;
+      packages.romaji = await getRomajiConverter();
     } else if (script === "Chinese") {
       packages.pinyin = await RetrievePackage("pinyin", "4.0.0", "mjs");
     } else if (script === "Korean") {
@@ -111,17 +115,12 @@ const loadPackagesForScripts = async (
     } else if (script === "Greek") {
       packages.greekRomanization = await RetrievePackage("GreekRomanization", "1.0.0", "js");
     }
-  }
+  }));
   return packages;
 };
 
 // --- Pure converter steps: romanize their own script, pass everything else
 // through unchanged so they can be composed for mixed-script text. ---
-
-const romanizeJapaneseText = async (text: string): Promise<string> => {
-  await RomajiPromise;
-  return await RomajiConverter.convert(text, { to: "romaji", mode: "spaced" });
-};
 
 const romanizeChineseText = (text: string, pinyin: any): string => {
   if (!pinyin) return text;
@@ -191,8 +190,8 @@ const gatherText = (
         textLines.push(text);
       }
 
-      if (vocalGroup.Background !== undefined) {
-        for (const syllable of vocalGroup.Background[0].Syllables) {
+      for (const background of vocalGroup.Background ?? []) {
+        for (const syllable of background.Syllables ?? []) {
           entries.push({ target: syllable, line: vocalGroup });
           bgTextLines.push(syllable.Text);
         }
@@ -263,7 +262,7 @@ const romanizeEntry = async (
   for (const script of presentScripts) {
     if (script === "Japanese") {
       if (ItemJapaneseTest.test(text)) {
-        text = await romanizeJapaneseText(text);
+        text = await packages.romaji!.convert(text, { to: "romaji", mode: "spaced" });
         changed = true;
       }
     } else if (script === "Chinese") {
@@ -305,7 +304,8 @@ const romanizeEntry = async (
   return changed;
 };
 
-export const ProcessLyrics = async (lyrics: any) => {
+export const ProcessLyrics = async (lyrics: any, signal?: AbortSignal) => {
+  signal?.throwIfAborted();
   normalizeLyricsSchema(lyrics);
   // Transliterations the API already shipped are preferred and never overwritten,
   // but we still romanize any entry that's missing one — partial API data should
@@ -314,21 +314,31 @@ export const ProcessLyrics = async (lyrics: any) => {
 
   const { francText, scriptText, entries } = gatherText(lyrics);
 
+  // franc-all builds a large trigram dictionary on first evaluation. Keep
+  // that work out of Spotify startup when the song is already cached.
+  const [{ franc }, { default: langs }] = await Promise.all([import("franc-all"), import("langs")]);
+  signal?.throwIfAborted();
   const language = franc(francText);
   const languageISO2 = langs.where("3", language)?.["1"];
   lyrics.Language = language;
   lyrics.LanguageISO2 = languageISO2;
 
-  const presentScripts = detectPresentScripts(scriptText, language, languageISO2);
+  const presentScripts = detectPresentScripts(scriptText, language, languageISO2).filter(
+    (script) => entries.some(({ target }) =>
+      !hasTransliteration(target) && scriptTests[script].test(target.Text)
+    )
+  );
 
   // Skip the work (incl. loading packages) when there are no romanizable scripts
   // or every entry already has a transliteration.
   let appliedRomanization = false;
-  if (presentScripts.length > 0 && entries.some((entry) => !hasTransliteration(entry.target))) {
+  if (presentScripts.length > 0) {
     const packages = await loadPackagesForScripts(presentScripts);
+    signal?.throwIfAborted();
     const results = await Promise.all(
       entries.map((entry) => romanizeEntry(entry, presentScripts, packages))
     );
+    signal?.throwIfAborted();
     appliedRomanization = results.some(Boolean);
   }
 

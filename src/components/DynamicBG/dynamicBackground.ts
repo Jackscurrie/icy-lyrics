@@ -419,7 +419,7 @@ Global.Event.listen("playback:songchange", () => {
     }
 
     staticColorBgTransitionTimeout = setTimeout(() => {
-      const contentBox = PageContainer.querySelector<HTMLElement>(".ContentBox");
+      const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
       if (contentBox) void ApplyDynamicBackground(contentBox, "lpagebg");
 
       clearTimeout(staticColorBgTransitionTimeout);
@@ -428,47 +428,24 @@ Global.Event.listen("playback:songchange", () => {
   }
 })
 
-/** Successful analysis, or `null` once we know the track has no analysis (stops progress-handler spam). */
-const audioAnalysisCache = new Map<string, AudioAnalysisData | null>();
-const audioAnalysisInflightRequests = new Map<string, Promise<AudioAnalysisData | null>>();
-let latestPlaybackTrackUri: string | null = null;
-
-const pruneAudioAnalysisCache = (activeTrackUri: string) => {
-  for (const cachedTrackUri of audioAnalysisCache.keys()) {
-    if (cachedTrackUri !== activeTrackUri) {
-      audioAnalysisCache.delete(cachedTrackUri);
-    }
-  }
-};
-
-const getAudioAnalysisForTrack = async (uri: string): Promise<AudioAnalysisData | null> => {
-  if (audioAnalysisCache.has(uri)) {
-    return audioAnalysisCache.get(uri)!;
-  }
-
-  const inflight = audioAnalysisInflightRequests.get(uri);
-  if (inflight) {
-    return inflight;
-  }
-
-  const request = getDynamicAudioAnalysis(uri)
-    .then((analysis) => {
-      audioAnalysisCache.set(uri, analysis);
-      return analysis;
-    })
-    .finally(() => {
-      audioAnalysisInflightRequests.delete(uri);
-    });
-
-  audioAnalysisInflightRequests.set(uri, request);
-  return request;
-};
+// One consumer per playing track. Don't enqueue more callbacks on the same
+// large request when Spotify emits progress faster than it resolves.
+let analysisUri: string | null = null;
+let pendingAnalysis: AbortController | undefined;
+let currentAnalysis: AudioAnalysisData | null | undefined;
+function selectAnalysisTrack(uri: string | null) {
+  if (analysisUri === uri) return;
+  pendingAnalysis?.abort();
+  pendingAnalysis = undefined;
+  currentAnalysis = undefined;
+  analysisUri = uri;
+}
 
 const setDynamicBackgroundAnimationSpeed = (speed: number) => {
   KawarpMap.forEach((kawarpInstance) => {
-    void kawarpInstance.setOptions({
-      animationSpeed: speed
-    })
+    if (kawarpInstance.getOptions().animationSpeed !== speed) {
+      kawarpInstance.setOptions({ animationSpeed: speed });
+    }
   })
 };
 
@@ -477,13 +454,7 @@ const resetDynamicBackgroundAnimationSpeed = () => {
 };
 
 Global.Event.listen("playback:songchange", () => {
-  latestPlaybackTrackUri = SpotifyPlayer.GetUri() ?? null;
-
-  if (latestPlaybackTrackUri) {
-    pruneAudioAnalysisCache(latestPlaybackTrackUri);
-  } else {
-    audioAnalysisCache.clear();
-  }
+  selectAnalysisTrack(SpotifyPlayer.GetUri() ?? null);
 });
 
 const applyPlayPauseAnimationSpeed = (isPaused: boolean) => {
@@ -540,10 +511,6 @@ Global.Event.listen("fullscreen:exit", () => {
 
 // Blur is a pure paint change on the existing element, so push it straight into a
 // CSS var rather than tearing the background down and rebuilding it.
-//
-// The var goes on #IcyLyricsPage itself, not just the root, because in PiP the
-// page lives in the popup's own document — that document's <html> never sees
-// anything we write here, so a root-only var falls back to 0px there.
 const applyStaticBackgroundBlur = (blur: number) => {
   const value = `${blur}px`;
   document.documentElement.style.setProperty("--StaticBackgroundBlur", value);
@@ -553,52 +520,37 @@ const applyStaticBackgroundBlur = (blur: number) => {
 applyStaticBackgroundBlur($staticBackgroundBlur.get());
 $staticBackgroundBlur.listen(applyStaticBackgroundBlur);
 
-// A freshly opened page (PiP or otherwise) is a brand new element with no inline
+// A freshly opened page is a brand new element with no inline
 // var on it, so seed it from the current setting.
 Global.Event.listen("page:open", () => {
   applyStaticBackgroundBlur($staticBackgroundBlur.get());
 });
 
 Global.Event.listen("playback:progress", async () => {
-  const songUri = SpotifyPlayer.GetUri();
-  if (!songUri) {
+  if (!KawarpMap.size || !Spicetify.Player.isPlaying()) return;
+  const uri = SpotifyPlayer.GetUri() ?? null;
+  selectAnalysisTrack(uri);
+  if (!uri || !uri.startsWith("spotify:track:")) {
     resetDynamicBackgroundAnimationSpeed();
     return;
   }
-
-  latestPlaybackTrackUri = songUri;
-
-  // Local tracks have no Spotify audio analysis — skip loading it and fall back
-  // to the default animation speed.
-  if (songUri.startsWith("spotify:local:")) {
+  if (pendingAnalysis) return;
+  if (currentAnalysis === undefined) {
+    const request = new AbortController();
+    pendingAnalysis = request;
+    try {
+      const analysis = await getDynamicAudioAnalysis(uri, request.signal);
+      if (request.signal.aborted || SpotifyPlayer.GetUri() !== uri) return;
+      currentAnalysis = analysis;
+    } finally {
+      if (pendingAnalysis === request) pendingAnalysis = undefined;
+    }
+    if (!KawarpMap.size || !Spicetify.Player.isPlaying()) return;
+  }
+  if (!currentAnalysis) {
     resetDynamicBackgroundAnimationSpeed();
     return;
   }
-
-  const requestUri = songUri;
-
-  const audioAnalysisData = await getAudioAnalysisForTrack(requestUri);
-  if (!audioAnalysisData) {
-    resetDynamicBackgroundAnimationSpeed();
-    return;
-  }
-
-  // Prevent stale async results from old tracks applying after rapid song switches.
-  const currentUri = SpotifyPlayer.GetUri();
-  if (!currentUri || currentUri !== requestUri || latestPlaybackTrackUri !== requestUri) {
-    return;
-  }
-
-  pruneAudioAnalysisCache(requestUri);
-
-  const currentTimeMs = SpotifyPlayer.GetPosition();
-  const currentTime = currentTimeMs / 1000;
-
-  const speedMultiplier = animSpeedController.getSpeedMultiplier(currentTime, audioAnalysisData);
-
-  KawarpMap.forEach((kawarpInstance) => {
-    void kawarpInstance.setOptions({
-      animationSpeed: speedMultiplier
-    })
-  })
-})
+  const currentTime = SpotifyPlayer.GetPosition() / 1000;
+  setDynamicBackgroundAnimationSpeed(animSpeedController.getSpeedMultiplier(currentTime, currentAnalysis));
+});

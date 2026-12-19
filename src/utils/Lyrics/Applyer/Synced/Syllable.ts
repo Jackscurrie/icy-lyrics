@@ -236,33 +236,19 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
     let currentWordGroup: HTMLSpanElement | null = null;
 
     line.Lead.Syllables.forEach((lead, iL, aL) => {
-      let word = document.createElement("span");
+      const text = UseRomanized ? lead.TransliteratedText ?? lead.Text : lead.Text;
+      const start = ConvertTime(lead.StartTime);
+      const end = ConvertTime(lead.EndTime);
+      const totalDuration = end - start;
+      const rtl = isRtl(lead.Text);
+      if (rtl && !lineElem.classList.contains("rtl")) lineElem.classList.add("rtl");
+      const emphasize = IsLetterCapable(text.length, totalDuration) &&
+        !(text === lead.Text ? rtl : isRtl(text));
+      const word = document.createElement(emphasize ? "div" : "span");
 
-      if (isRtl(lead.Text) && !lineElem.classList.contains("rtl")) {
-        lineElem.classList.add("rtl");
-      }
-
-      const totalDuration = ConvertTime(lead.EndTime) - ConvertTime(lead.StartTime);
-
-      const letterLength = (
-        UseRomanized && lead.TransliteratedText !== undefined ? lead.TransliteratedText : lead.Text
-      ).split("").length;
-
-      const IfLetterCapable = IsLetterCapable(letterLength, totalDuration) && !isRtl(UseRomanized && lead.TransliteratedText !== undefined ? lead.TransliteratedText : lead.Text);
-
-      if (IfLetterCapable) {
-        word = document.createElement("div");
-        const letters = (
-          UseRomanized && lead.TransliteratedText !== undefined ? lead.TransliteratedText : lead.Text
-        ).split(""); // Split word into individual letters
-
+      if (emphasize) {
+        const letters = text.split("");
         Emphasize(letters, word, lead);
-
-        iL === aL.length - 1
-          ? word.classList.add("LastWordInLine")
-          : lead.IsPartOfWord
-            ? word.classList.add("PartOfWord")
-            : null;
 
         if (!$simpleLyricsMode.get()) {
           word.style.setProperty("--text-shadow-opacity", `0%`);
@@ -271,8 +257,7 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
           word.style.transform = `translateY(calc(var(--DefaultLyricsSize) * 0.02))`;
         }
       } else {
-        word.textContent =
-          UseRomanized && lead.TransliteratedText !== undefined ? lead.TransliteratedText : lead.Text;
+        word.textContent = text;
 
         if (!$simpleLyricsMode.get()) {
           word.style.setProperty("--gradient-position", `-20%`);
@@ -284,23 +269,20 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
 
         word.classList.add("word");
 
-        iL === aL.length - 1
-          ? word.classList.add("LastWordInLine")
-          : lead.IsPartOfWord
-            ? word.classList.add("PartOfWord")
-            : null;
-
         if (LyricsObject.Types.Syllable.Lines[CurrentLineLyricsObject]?.Syllables?.Lead) {
           LyricsObject.Types.Syllable.Lines[CurrentLineLyricsObject].Syllables?.Lead.push({
             HTMLElement: word,
-            StartTime: ConvertTime(lead.StartTime),
-            EndTime: ConvertTime(lead.EndTime),
+            StartTime: start,
+            EndTime: end,
             TotalTime: totalDuration,
           });
         } else {
           console.warn("Syllables.Lead is undefined for CurrentLineLyricsObject");
         }
       }
+
+      if (iL === aL.length - 1) word.classList.add("LastWordInLine");
+      else if (lead.IsPartOfWord) word.classList.add("PartOfWord");
 
       const prev = aL[iL - 1];
 
@@ -345,33 +327,19 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
         let currentBGWordGroup: HTMLSpanElement | null = null;
 
         bg.Syllables.forEach((bw, bI, bA) => {
-          let bwE = document.createElement("span");
+          const text = UseRomanized ? bw.TransliteratedText ?? bw.Text : bw.Text;
+          const start = ConvertTime(bw.StartTime);
+          const end = ConvertTime(bw.EndTime);
+          const totalDuration = end - start;
+          const rtl = isRtl(bw.Text);
+          if (rtl && !lineE.classList.contains("rtl")) lineE.classList.add("rtl");
+          const emphasize = IsLetterCapable(text.length, totalDuration) &&
+            !(text === bw.Text ? rtl : isRtl(text));
+          const bwE = document.createElement(emphasize ? "div" : "span");
 
-          if (isRtl(bw.Text) && !lineE.classList.contains("rtl")) {
-            lineE.classList.add("rtl");
-          }
-
-          const totalDuration = ConvertTime(bw.EndTime) - ConvertTime(bw.StartTime);
-
-          const letterLength = (
-            UseRomanized && bw.TransliteratedText !== undefined ? bw.TransliteratedText : bw.Text
-          ).split("").length;
-
-          const IfLetterCapable = IsLetterCapable(letterLength, totalDuration) && !isRtl(UseRomanized && bw.TransliteratedText !== undefined ? bw.TransliteratedText : bw.Text);
-
-          if (IfLetterCapable) {
-            bwE = document.createElement("div");
-            const letters = (
-              UseRomanized && bw.TransliteratedText !== undefined ? bw.TransliteratedText : bw.Text
-            ).split(""); // Split word into individual letters
-
+          if (emphasize) {
+            const letters = text.split("");
             Emphasize(letters, bwE, bw, true);
-
-            bI === bA.length - 1
-              ? bwE.classList.add("LastWordInLine")
-              : bw.IsPartOfWord
-                ? bwE.classList.add("PartOfWord")
-                : null;
 
             if (!$simpleLyricsMode.get()) {
               bwE.style.setProperty("--text-shadow-opacity", `0%`);
@@ -380,8 +348,7 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
               bwE.style.transform = `translateY(calc(var(--font-size) * 0.02))`;
             }
           } else {
-            bwE.textContent =
-              UseRomanized && bw.TransliteratedText !== undefined ? bw.TransliteratedText : bw.Text;
+            bwE.textContent = text;
 
             if (!$simpleLyricsMode.get()) {
               bwE.style.setProperty("--gradient-position", `0%`);
@@ -395,9 +362,9 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
             if (LyricsObject.Types.Syllable.Lines[CurrentLineLyricsObject]?.Syllables?.Lead) {
               LyricsObject.Types.Syllable.Lines[CurrentLineLyricsObject].Syllables?.Lead.push({
                 HTMLElement: bwE,
-                StartTime: ConvertTime(bw.StartTime),
-                EndTime: ConvertTime(bw.EndTime),
-                TotalTime: ConvertTime(bw.EndTime) - ConvertTime(bw.StartTime),
+                StartTime: start,
+                EndTime: end,
+                TotalTime: totalDuration,
                 BGWord: true,
               });
             } else {
@@ -406,13 +373,10 @@ export function ApplySyllableLyrics(data: LyricsData, UseRomanized: boolean = fa
 
             bwE.classList.add("bg-word");
             bwE.classList.add("word");
-
-            bI === bA.length - 1
-              ? bwE.classList.add("LastWordInLine")
-              : bw.IsPartOfWord
-                ? bwE.classList.add("PartOfWord")
-                : null;
           }
+
+          if (bI === bA.length - 1) bwE.classList.add("LastWordInLine");
+          else if (bw.IsPartOfWord) bwE.classList.add("PartOfWord");
 
           const prevBG = bA[bI - 1];
 

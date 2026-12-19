@@ -1,4 +1,10 @@
-import { $lyricsContainerExists, $minimalLyricsMode, $simpleLyricsMode } from "../stores.ts";
+import {
+  $currentLyricsType,
+  $lyricsContainerExists,
+  $lyricsViewportVisible,
+  $minimalLyricsMode,
+  $simpleLyricsMode,
+} from "../stores.ts";
 import { $romanization } from "../uiState.ts";
 import Global from "../../components/Global/Global.ts";
 import { SpotifyPlayer } from "../../components/Global/SpotifyPlayer.ts";
@@ -9,8 +15,6 @@ import { getLyricsAnimationPosition } from "./Animator/Shared.ts";
 import { createLyricsClock, type LyricsClockReading } from "./clock.ts";
 
 export type { LyricsClockReading } from "./clock.ts";
-
-export const ScrollingIntervalTime = Infinity;
 
 export const getLyricsBetweenShow = () => ($minimalLyricsMode.get() ? 5 : 3);
 
@@ -79,7 +83,6 @@ export interface LyricsSyllable {
   StartTime: number;
   EndTime: number;
   TotalTime?: number;
-  Status?: string;
   Syllables?: {
     Lead: SyllableLead[];
   };
@@ -95,7 +98,6 @@ export interface LyricsLine {
   StartTime: number;
   EndTime: number;
   TotalTime?: number;
-  Status?: string;
   DotLine?: boolean;
   Syllables?: {
     Lead: SyllableLead[];
@@ -160,26 +162,6 @@ export function ClearLyricsContentArrays() {
   LyricsObject.Types.Static.Lines = [];
 }
 
-// const THROTTLE_TIME = 0;
-
-// Using underscore prefix to indicate it's intentionally unused but kept for future use
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-/* const _LyricsInterval = new IntervalManager(THROTTLE_TIME, () => {
-  if (!$lyricsContainerExists.get()) return;
-  const progress = SpotifyPlayer.GetPosition();
-  Lyrics.TimeSetter(progress);
-  Lyrics.Animate(progress);
-}).Start(); */
-/*
-let lastLyric = "";
-
-const logLyric = (lyric: string) => {
-  if (lyric !== lastLyric) {
-    console.log(lyric)
-  }
-  lastLyric = lyric;
-}
- */
 const lyricsClock = createLyricsClock({
   positionMs: () => SpotifyPlayer.GetPosition(),
   rawPositionMs: () => SpotifyPlayer.GetRawPosition(),
@@ -199,64 +181,42 @@ export function acquireLyricsClockOverride(
   return lyricsClock.acquire(provider);
 }
 
-const LyricsInterval = () => {
-  /* { // Logging Line part
-    const currentLyrics = storage.get("currentLyricsData") as string;
-    if (currentLyrics != null && currentLyrics != "" && !currentLyrics?.includes("NO_LYRICS")) {
-      const parsedLyricsData = JSON.parse(currentLyrics);
-      const staticLyricsData = convertToStaticLyrics(parsedLyricsData);
+// Drive scroll, presentation, and highlights from *one* playback sample.
+// Transfer ownership before painting, so newly visible rows get their class
+// and gradients on the same frame as the scroll/seek that revealed them.
+let frame: number | null = null;
 
-      if (parsedLyricsData.Type !== "Static") {
-        // Find the currently active line based on progress (ms) and Content's StartTime/EndTime (s)
-        const currentTimeSec = progress / 1000;
-        let activeLineIndex = -1;
-        if (parsedLyricsData.Type === "Syllable") {
-          // For Syllable type, StartTime and EndTime are in line.Lead
-          activeLineIndex = parsedLyricsData.Content.findIndex(
-            (line: { Lead?: { StartTime: number; EndTime: number } }) =>
-              line.Lead &&
-              currentTimeSec >= line.Lead.StartTime &&
-              currentTimeSec <= line.Lead.EndTime
-          );
-        } else if (parsedLyricsData.Type === "Line") {
-          // For Line type, StartTime and EndTime are directly on the line
-          activeLineIndex = parsedLyricsData.Content.findIndex(
-            (line: { StartTime: number; EndTime: number }) =>
-              currentTimeSec >= line.StartTime && currentTimeSec <= line.EndTime
-          );
-        }
-        /* console.log("active line index", activeLineIndex);
-        console.log("currentTimeSec", currentTimeSec);
-        console.log("static lyrics data", staticLyricsData);
-        console.log("source lyrics data", parsedLyricsData); *
-        if (
-          activeLineIndex !== -1 &&
-          activeLineIndex < staticLyricsData.Lines.length
-        ) {
-          const activeLine = staticLyricsData.Lines[activeLineIndex];
-          console.log(activeLine.Text);
-        }
-      }
-    }
-  } */
+function drawLyricsFrame() {
+  frame = null;
+  if (!shouldAnimate()) return;
+  // Schedule first so a transient renderer error cannot permanently kill the
+  // clock. A synchronous page teardown will cancel the outstanding request.
+  frame = requestAnimationFrame(drawLyricsFrame);
+  const clock = readLyricsClock();
+  const position = getLyricsAnimationPosition(clock.positionMs, $simpleLyricsMode.get());
+  Global.Event.evoke("lyrics:frame", position, clock.rawPositionMs, clock);
+  Lyrics.TimeSetter(clock.positionMs);
+  Lyrics.Animate(clock.positionMs);
+}
 
-  if ($lyricsContainerExists.get()) {
-    const { positionMs: progress, rawPositionMs: rawProgress } = readLyricsClock();
-    Lyrics.TimeSetter(progress);
-    Lyrics.Animate(progress);
-    // Fullscreen presentation is animation state, not scroll state. Drive it
-    // from the same playback clock even when Simplebar is absent or the
-    // virtualizer has temporarily handed its elements to the focus stage.
-    Global.Event.evoke(
-      "lyrics:frame",
-      getLyricsAnimationPosition(progress, $simpleLyricsMode.get()),
-      rawProgress
-    );
+function shouldAnimate() {
+  const type = $currentLyricsType.get();
+  return $lyricsContainerExists.get() && $lyricsViewportVisible.get()
+    && (type === "Line" || type === "Syllable");
+}
+
+function syncLyricsFrames() {
+  if (shouldAnimate()) {
+    if (frame === null) frame = requestAnimationFrame(drawLyricsFrame);
+  } else if (frame !== null) {
+    cancelAnimationFrame(frame);
+    frame = null;
   }
-  requestAnimationFrame(LyricsInterval);
-};
+}
 
-LyricsInterval();
+$currentLyricsType.listen(syncLyricsFrames);
+$lyricsViewportVisible.listen(syncLyricsFrames);
+$lyricsContainerExists.subscribe(syncLyricsFrames);
 
 // Define proper types for event listener variables
 let LinesEvListenerMaid: Maid | null = null;
@@ -265,100 +225,31 @@ let LinesEvListenerExists: boolean = false;
 // Define proper type for event parameter
 function LinesEvListener(e: MouseEvent) {
   const target = e.target as HTMLElement;
-  if (target.classList.contains("line")) {
-    let startTime: number | undefined;
-
-    LyricsObject.Types.Line.Lines.forEach((line) => {
-      if (line.HTMLElement === target) {
-        startTime = line.StartTime;
-        if (line.Syllables?.Lead && line.Syllables.Lead.length > 0) {
-          startTime = line.Syllables.Lead[0].StartTime;
-        }
-      }
-    });
-
-    if (startTime !== undefined) {
-      SpotifyPlayer.Seek(startTime);
-      Global.Event.evoke("song:seek", startTime);
-    }
-  } else if (target.classList.contains("word")) {
-    let startTime: number | undefined;
-
-    LyricsObject.Types.Syllable.Lines.forEach((line) => {
-      if (line.Syllables?.Lead) {
-        line.Syllables.Lead.forEach((word, _, array) => {
-          if (word.HTMLElement === target) {
-            startTime = line.StartTime;
-            if (array.length > 0) {
-              startTime = array[0].StartTime;
-            }
-          }
-        });
-      }
-    });
-
-    if (startTime !== undefined) {
-      SpotifyPlayer.Seek(startTime);
-      Global.Event.evoke("song:seek", startTime);
-    }
-  } else if (target.classList.contains("Emphasis")) {
-    let startTime: number | undefined;
-
-    LyricsObject.Types.Syllable.Lines.forEach((line) => {
-      if (line.Syllables?.Lead) {
-        line.Syllables.Lead.forEach((word, _, array) => {
-          if (word?.Letters) {
-            word.Letters.forEach((letter) => {
-              if (letter.HTMLElement === target) {
-                startTime = line.StartTime;
-                if (array.length > 0) {
-                  startTime = array[0].StartTime;
-                }
-              }
-            });
-          }
-        });
-      }
-    });
-
-    if (startTime !== undefined) {
-      SpotifyPlayer.Seek(startTime);
-      Global.Event.evoke("song:seek", startTime);
-    }
-  }
+  const type = $currentLyricsType.get();
+  if (type !== "Line" && type !== "Syllable") return;
+  const carrier = target.closest<HTMLElement>(".IcyLyricsLineCarrier");
+  const index = Number(carrier?.dataset.lyricsCarrierIndex);
+  const line = LyricsObject.Types[type].Lines[index];
+  if (!line || !line.HTMLElement.contains(target)) return;
+  const startTime = line.Syllables?.Lead?.[0]?.StartTime ?? line.StartTime;
+  SpotifyPlayer.Seek(startTime);
+  Global.Event.evoke("song:seek", startTime);
 }
 
 export function addLinesEvListener() {
   if (LinesEvListenerExists) return;
-  LinesEvListenerExists = true;
-
-  LinesEvListenerMaid = new Maid();
-
   const el = PageContainer?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent");
   if (!el) return;
-
-  // Add event listener and store a reference to the handler function
+  LinesEvListenerExists = true;
+  LinesEvListenerMaid = new Maid();
   el.addEventListener("click", LinesEvListener);
-
-  // Store a cleanup function in the Maid instead of the event listener result
-  LinesEvListenerMaid.Give(() => {
-    el.removeEventListener("click", LinesEvListener);
-  });
+  LinesEvListenerMaid.Give(() => el.removeEventListener("click", LinesEvListener));
 }
 
 export function removeLinesEvListener() {
-  if (!LinesEvListenerExists) return;
   LinesEvListenerExists = false;
-
-  const el = PageContainer?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent");
-  if (!el) return;
-
-  el.removeEventListener("click", LinesEvListener);
-
-  if (LinesEvListenerMaid) {
-    LinesEvListenerMaid.Destroy();
-    LinesEvListenerMaid = null;
-  }
+  LinesEvListenerMaid?.Destroy();
+  LinesEvListenerMaid = null;
 }
 
 export let isRomanized = $romanization.get();

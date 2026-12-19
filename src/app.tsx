@@ -12,13 +12,13 @@ import "./css/Loaders/LoaderContainer.css";
 import "./css/font-pack/font-pack.css";
 
 import ApplyDynamicBackground, {
-  GetStaticBackground,
   KawarpMap,
 } from "./components/DynamicBG/dynamicBackground.ts";
 import {
-  $currentLyricsData,
+  $currentLyricsType,
+  $lyricsContainerExists,
+  $lyricsViewportVisible,
   $showNpvDynamicBg,
-  $popupLyricsAllowed,
   $staticBackgroundMode,
   $developerMode,
 } from "./utils/stores.ts";
@@ -35,11 +35,9 @@ import Fullscreen, {
 } from "./components/Utils/Fullscreen.ts";
 import { UpdateNowBar } from "./components/Utils/NowBar.ts";
 import { IsPlaying } from "./utils/Addons.ts";
-import { requestPositionSync } from "./utils/Gets/GetProgress.ts";
-import { IntervalManager } from "./utils/IntervalManager.ts";
+import { refreshPositionSync } from "./utils/Gets/GetProgress.ts";
 import fetchLyrics from "./utils/Lyrics/fetchLyrics.ts";
 import ApplyLyrics from "./utils/Lyrics/Global/Applyer.ts";
-import { ScrollingIntervalTime } from "./utils/Lyrics/lyrics.ts";
 import { ScrollToActiveLine } from "./utils/Scrolling/ScrollToActiveLine.ts";
 import { ScrollSimplebar } from "./utils/Scrolling/Simplebar/ScrollSimplebar.ts";
 import { needsMigration, showMigrationModal } from "./utils/migration/DataMigration.tsx";
@@ -51,7 +49,6 @@ import "./components/ReactComponents/LyricCreator/timing-transfer.css";
 import "./css/polyfills/generic-modal-polyfill.css";
 import "./css/polyfills/sonner-polyfill.css";
 import "./css/NPVLyrics.css";
-import { IsPIP, OpenPopupLyrics, ClosePopupLyrics } from "./components/Utils/PopupLyrics.ts";
 import { GetNPVCardElement, initNPVLyrics } from "./components/Utils/NPVLyrics.ts";
 import ReactDOM from "react-dom/client";
 import { runThemeMatcher } from "./utils/themeMatcher.ts";
@@ -267,6 +264,7 @@ async function main() {
   Spicetify.Platform.History.listen((location) => {
     pageOpenRequest.onRouteChange(location.pathname);
   });
+  Global.Event.listen("page:open", () => pageOpenRequest.onPageReady());
 
   let ButtonList: any;
   if (SpotifyPlayer.Playbar?.Button) {
@@ -309,25 +307,6 @@ async function main() {
           false
         ),
       },
-      {
-        Registered: false,
-        Button:
-          "documentPictureInPicture" in window && $popupLyricsAllowed.get()
-            ? new SpotifyPlayer.Playbar.Button(
-                "Icy Popup Lyrics",
-                Icons.PiPMode,
-                () => {
-                  if (IsPIP) {
-                    ClosePopupLyrics();
-                  } else {
-                    OpenPopupLyrics();
-                  }
-                },
-                false,
-                false
-              )
-            : undefined,
-      },
     ];
   }
 
@@ -367,93 +346,20 @@ async function main() {
     fullscreenButton.element.style.order = "100001";
     fullscreenButton.element.id = "IcyLyrics_FullscreenButton";
 
-    const popupLyricsButton = ButtonList[2].Button;
-    if (popupLyricsButton && "documentPictureInPicture" in window && $popupLyricsAllowed.get()) {
-      popupLyricsButton.element.style.order = "100000";
-      popupLyricsButton.element.id = "IcyLyrics_PopupLyricsButton";
-    }
-
-    const hideUnwantedButtons = (container: Element) => {
-      for (const element of container.children) {
-        const testId = element.attributes.getNamedItem("data-testid")?.value;
-
-        const isReplacement = shouldReplaceSpotifyControl(
-          testId,
-          "documentPictureInPicture" in window && $popupLyricsAllowed.get()
-        );
-
-        if (
-          isReplacement &&
-          element.id !== "IcyLyrics_FullscreenButton" &&
-          element.id !== "IcyLyrics_PopupLyricsButton"
-        ) {
-          (element as HTMLElement).style.display = "none";
-        }
-      }
-    };
-
-    let observer: MutationObserver | null = null;
-
-    const startObservingDOM = () => {
-      const controlsContainer = getSpotifyPlaybarControls(document);
-
-      if (!controlsContainer) {
-        setTimeout(startObservingDOM, 100);
-        return;
-      }
-
-      hideUnwantedButtons(controlsContainer);
-
-      const MAX_MUTATION_BATCHES = 100;
-      const MAX_OBSERVE_MS = 60_000;
-      let mutationBatches = 0;
-      let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-      const stopObserving = (
-        obs: MutationObserver,
-        _reason: "ready" | "timeout" | "max_mutations"
-      ) => {
-        try {
-          obs.disconnect();
-        } finally {
-          if (timeoutId !== undefined) {
-            clearTimeout(timeoutId);
-            timeoutId = undefined;
-          }
-          if (observer === obs) observer = null;
+    // Only the native full-screen and mini-player buttons are suppressed.
+    // Inspect direct siblings once and handle late controls without polling.
+    Whentil.When(() => getSpotifyPlaybarControls(document), (container) => {
+      const hideControl = (element: Node) => {
+        if (element instanceof HTMLElement && shouldReplaceSpotifyControl(element.dataset.testid)) {
+          element.style.display = "none";
         }
       };
-
-      observer = new MutationObserver((mutations, obs) => {
-        mutationBatches += 1;
-        if (mutationBatches >= MAX_MUTATION_BATCHES) {
-          stopObserving(obs, "max_mutations");
-          return;
-        }
-
-        const hasNewChildren = mutations.some((mutation) => mutation.addedNodes.length > 0);
-        if (!hasNewChildren) return;
-
-        const hasFullscreen = !!controlsContainer.querySelector(
-          '[data-testid="fullscreen-mode-button"]'
-        );
-        const needsPip = $popupLyricsAllowed.get();
-        const hasPip = !!controlsContainer.querySelector('[data-testid="pip-toggle-button"]');
-
-        const isReady = hasFullscreen && (!needsPip || hasPip);
-        if (!isReady) return;
-
-        hideUnwantedButtons(controlsContainer);
-        stopObserving(obs, "ready");
+      for (const element of container.children) hideControl(element);
+      const observer = new MutationObserver(records => {
+        for (const record of records) record.addedNodes.forEach(hideControl);
       });
-
-      observer.observe(controlsContainer, { childList: true });
-      timeoutId = setTimeout(() => {
-        if (observer) stopObserving(observer, "timeout");
-      }, MAX_OBSERVE_MS);
-    };
-
-    startObservingDOM();
+      observer.observe(container, { childList: true });
+    });
   }
 
   let button: any;
@@ -462,12 +368,13 @@ async function main() {
   }
 
   const Hometinue = async () => {
-    Whentil.When(
-      () => Spicetify.Platform.PlaybackAPI,
-      () => {
-        requestPositionSync();
-      }
-    );
+    $lyricsContainerExists.listen(refreshPositionSync);
+    $lyricsViewportVisible.listen(refreshPositionSync);
+    $currentLyricsType.listen(refreshPositionSync);
+    Global.Event.listen("song:seek", refreshPositionSync);
+    Global.Event.listen("playback:playpause", refreshPositionSync);
+    Global.Event.listen("playback:songchange", refreshPositionSync);
+    refreshPositionSync();
 
     {
       const div = document.createElement("div");
@@ -480,10 +387,15 @@ async function main() {
     }
 
     // Lets set out Dynamic Background (icy-dynamic-bg) to the now playing bar
-    let lastImgUrl: string | null;
+    let lastImgUrl: string | null = null;
+    let lastArtworkUri: string | undefined;
     let lastNowPlayingBarElement: HTMLElement | null = null;
-    let nowPlayingBarObserver: MutationObserver | null = null;
-    let nowPlayingBarMutationTimeout: ReturnType<typeof setTimeout> | null = null;
+    let nowPlayingBarObserver: MutationObserver | undefined;
+    let observedSidebar: Element | null = null;
+    let cinemaViewObserver: MutationObserver | undefined;
+    let cinemaViewActive = false;
+    let nowPlayingBarMutationTimeout: ReturnType<typeof setTimeout> | undefined;
+    let backgroundGeneration = 0;
 
     const getNowPlayingBarElement = () =>
       document.querySelector<HTMLElement>(".Root__right-sidebar aside.NowPlayingView") ??
@@ -491,190 +403,122 @@ async function main() {
         `.Root__right-sidebar aside#Desktop_PanelContainer_Id:has(.main-nowPlayingView-coverArtContainer)`
       );
 
-    const scheduleNowPlayingBarDynamicBackgroundApply = () => {
-      if (nowPlayingBarMutationTimeout) {
-        clearTimeout(nowPlayingBarMutationTimeout);
-      }
-      nowPlayingBarMutationTimeout = setTimeout(() => {
-        nowPlayingBarMutationTimeout = null;
-        void applyDynamicBackgroundToNowPlayingBar(SpotifyPlayer.GetCover("large"));
-      }, 50);
-    };
-
-    const startNowPlayingBarObserver = () => {
-      if (nowPlayingBarObserver) return;
-
-      const sidebar = document.querySelector(".Root__right-sidebar");
-      if (!sidebar) return;
-
-      nowPlayingBarObserver = new MutationObserver((mutations) => {
-        // Resolved once per callback, not once per record.
-        const card = GetNPVCardElement();
-        const shouldReapply = mutations.some((mutation) => {
-          // Cheap type/attribute test first — the ancestor walk below only runs
-          // for records that would otherwise schedule a re-apply.
-          if (mutation.type === "attributes") {
-            const name = mutation.attributeName;
-            if (name !== "src" && name !== "class" && name !== "inert") return false;
-          } else if (mutation.type !== "childList") {
-            return false;
-          }
-          // Ignore mutations inside the NPV lyrics card — the lyrics pipeline
-          // mutates it constantly, which would reset the debounce below forever
-          // and starve the npvbg apply. The card's own insertion/removal still
-          // passes (that mutation targets the card's parent).
-          const target = mutation.target;
-          const targetElement = target instanceof Element ? target : target.parentElement;
-          return !(card && targetElement && card.contains(targetElement));
-        });
-
-        if (!shouldReapply) return;
-        scheduleNowPlayingBarDynamicBackgroundApply();
-      });
-
-      // `style` is deliberately absent from the filter: the lyrics animator
-      // rewrites inline styles on every mounted word and letter each frame, and
-      // the card lives inside this observed subtree. Including it made Blink
-      // allocate a MutationRecord per write — hundreds per frame — that this
-      // callback then had to walk and discard. Cover swaps already arrive via
-      // the `playback:songchange` handler, and DOM-driven re-renders via
-      // `childList` / `src` / `class`.
-      nowPlayingBarObserver.observe(sidebar, {
-        subtree: true,
-        childList: true,
-        attributes: true,
-        attributeFilter: ["src", "class", "inert"],
-      });
-    };
-
-    const CleanupNowBarDynamicBgLets = () => {
-      const nowPlayingBar = getNowPlayingBarElement() ?? lastNowPlayingBarElement;
-
-      const kawarpInstance = KawarpMap.get("npvbg");
-      if (kawarpInstance) {
-        kawarpInstance.dispose();
-        KawarpMap.delete("npvbg");
-      }
-      nowPlayingBar?.querySelector<HTMLElement>(".icy-dynamic-bg")?.remove();
-      nowPlayingBar?.classList.remove("icy-dynamic-bg-in-this");
+    const backgroundEnabled = () => $showNpvDynamicBg.get() && !Fullscreen.IsOpen;
+    const cleanupSidebarBackground = () => {
+      ++backgroundGeneration;
+      clearTimeout(nowPlayingBarMutationTimeout);
+      nowPlayingBarMutationTimeout = undefined;
+      // delete() disposes the instance and invalidates a pending image load.
+      KawarpMap.delete("npvbg");
+      lastNowPlayingBarElement?.querySelectorAll(":scope > .icy-dynamic-bg").forEach(el => el.remove());
+      lastNowPlayingBarElement?.classList.remove("icy-dynamic-bg-in-this");
       lastNowPlayingBarElement = null;
       lastImgUrl = null;
     };
 
-    // Some Spotify views (e.g. cinema) swap the right sidebar layout.
-    // When that happens, NPV dynamic background needs to be cleaned up,
-    // but page backgrounds (e.g. lpagebg) must remain intact.
-    let cinemaViewObserver: MutationObserver | null = null;
-    let cinemaViewActive = false;
-
-    const getTopContainerElement = () => {
-      const rightSidebar = document.querySelector<HTMLElement>(".Root__right-sidebar");
-      // `.Root__top-container` is expected to be the parent of `.Root__right-sidebar`.
-      const parent = rightSidebar?.parentElement;
-      if (parent?.classList.contains("Root__top-container")) return parent;
-      return document.querySelector<HTMLElement>(".Root__top-container");
-    };
-
-    const checkCinemaViewAndMaybeCleanup = (topContainer: HTMLElement) => {
-      const cinemaViewExists = Boolean(topContainer.querySelector(".Root__cinema-view"));
-
-      if (cinemaViewExists && !cinemaViewActive) {
-        cinemaViewActive = true;
-        CleanupNowBarDynamicBgLets();
+    const applySidebarBackground = async () => {
+      if (!backgroundEnabled() || cinemaViewActive) return;
+      const bar = getNowPlayingBarElement();
+      const coverUrl = SpotifyPlayer.GetCover("large");
+      if (!bar || bar.closest("[inert]") || !coverUrl ||
+          SpotifyPlayer.GetContentType() === "unknown" || SpotifyPlayer.IsDJ()) {
+        cleanupSidebarBackground();
         return;
       }
-
-      if (!cinemaViewExists && cinemaViewActive) {
-        cinemaViewActive = false;
-        // Restore NPV dynamic background after leaving cinema view.
-        scheduleNowPlayingBarDynamicBackgroundApply();
-      }
-    };
-
-    const startCinemaViewObserver = () => {
-      if (cinemaViewObserver) return;
-
-      const topContainer = getTopContainerElement();
-      if (!topContainer) return;
-
-      // Initial check (covers late observer start scenarios).
-      checkCinemaViewAndMaybeCleanup(topContainer);
-
-      cinemaViewObserver = new MutationObserver(() => {
-        if (!topContainer.isConnected) {
-          cinemaViewObserver?.disconnect();
-          cinemaViewObserver = null;
-          cinemaViewActive = false;
-          return;
-        }
-
-        checkCinemaViewAndMaybeCleanup(topContainer);
-      });
-
-      cinemaViewObserver.observe(topContainer, {
-        subtree: true,
-        childList: true,
-      });
-    };
-
-    Whentil.When(
-      () => Boolean(getTopContainerElement()),
-      () => {
-        startCinemaViewObserver();
-      }
-    );
-
-    async function applyDynamicBackgroundToNowPlayingBar(coverUrl: string | undefined) {
-      if (!$showNpvDynamicBg.get()) return;
-      if (SpotifyPlayer.GetContentType() === "unknown" || SpotifyPlayer.IsDJ()) return;
-      if (!coverUrl) return;
-      const nowPlayingBar = getNowPlayingBarElement();
-      const topContainer = getTopContainerElement();
-      const cinemaViewExists = Boolean(topContainer?.querySelector(".Root__cinema-view"));
-      // Same rule as the NPV lyrics card: an inert ancestor chain
-      // (.Root__right-sidebar <-> aside) means the NPV is not interactive,
-      // so its dynamic background should be de-rendered too.
-      const npvIsInert = Boolean(nowPlayingBar?.closest("[inert]"));
-
+      if (lastNowPlayingBarElement !== bar) cleanupSidebarBackground();
+      const uri = SpotifyPlayer.GetUri();
+      if (lastImgUrl === coverUrl && lastArtworkUri === uri) return;
+      lastArtworkUri = uri;
+      const generation = ++backgroundGeneration;
+      lastNowPlayingBarElement = bar;
+      lastImgUrl = coverUrl;
+      bar.classList.add("icy-dynamic-bg-in-this");
       try {
-        if (!nowPlayingBar || cinemaViewExists || npvIsInert) {
-          lastImgUrl = null;
-          CleanupNowBarDynamicBgLets();
-          return;
-        }
-        lastNowPlayingBarElement = nowPlayingBar;
-        if (coverUrl === lastImgUrl) return;
-
-        nowPlayingBar.classList.add("icy-dynamic-bg-in-this");
-
-        await ApplyDynamicBackground(nowPlayingBar, "npvbg");
-
-        lastImgUrl = coverUrl;
+        await ApplyDynamicBackground(bar, "npvbg");
       } catch (error) {
+        if (generation === backgroundGeneration) lastImgUrl = null;
         dynamicBgLogger.error("Failed applying dynamic background to now playing bar", error);
       }
+    };
+
+    const scheduleNowPlayingBarDynamicBackgroundApply = () => {
+      if (!backgroundEnabled() || cinemaViewActive || nowPlayingBarMutationTimeout !== undefined) return;
+      nowPlayingBarMutationTimeout = setTimeout(() => {
+        nowPlayingBarMutationTimeout = undefined;
+        void applySidebarBackground().catch(error => dynamicBgLogger.error("Sidebar background failed", error));
+      }, 50);
+    };
+
+    const watchSidebar = () => {
+      const sidebar = document.querySelector(".Root__right-sidebar");
+      if (sidebar !== observedSidebar) {
+        nowPlayingBarObserver?.disconnect();
+        observedSidebar = sidebar;
+        if (!sidebar) return cleanupSidebarBackground();
+        nowPlayingBarObserver = new MutationObserver(records => {
+          const card = GetNPVCardElement();
+          if (!card || records.some(record => !card.contains(record.target))) {
+            scheduleNowPlayingBarDynamicBackgroundApply();
+          }
+        });
+        // Watching the entire subtree for class/style writes also captures
+        // every animated letter inside the lyrics card.
+        nowPlayingBarObserver.observe(sidebar, {
+          subtree: true, childList: true, attributeFilter: ["src", "inert"],
+        });
+      }
+      scheduleNowPlayingBarDynamicBackgroundApply();
+    };
+
+    const stopWatchingBackground = () => {
+      nowPlayingBarObserver?.disconnect();
+      cinemaViewObserver?.disconnect();
+      nowPlayingBarObserver = cinemaViewObserver = undefined;
+      observedSidebar = null;
+      cinemaViewActive = false;
+      cleanupSidebarBackground();
+    };
+    const startWatchingBackground = () => {
+      if (!backgroundEnabled() || cinemaViewObserver) return;
+      const top = document.querySelector(".Root__top-container") ?? document.querySelector(".Root");
+      if (!top) return;
+      const refreshLayout = () => {
+        // Cinema and sidebar slots are siblings. A search, scroll or lyric
+        // update inside one slot cannot change those top-level slots.
+        cinemaViewActive = !!top.querySelector(".Root__cinema-view");
+        if (cinemaViewActive) cleanupSidebarBackground();
+        else watchSidebar();
+      };
+      cinemaViewObserver = new MutationObserver(refreshLayout);
+      cinemaViewObserver.observe(top, { childList: true });
+      refreshLayout();
+    };
+    $showNpvDynamicBg.listen(enabled => {
+      if (enabled) startWatchingBackground();
+      else stopWatchingBackground();
+    });
+    Whentil.When(() => document.querySelector(".Root__top-container") ?? document.querySelector(".Root"), startWatchingBackground);
+    Global.Event.listen("fullscreen:open", stopWatchingBackground);
+    Global.Event.listen("fullscreen:exit", startWatchingBackground);
+
+    function resolveForPage(uri: string) {
+      const owner = PageContainer;
+      void fetchLyrics(uri).then((lyrics) => {
+        if (owner && owner === PageContainer && SpotifyPlayer.GetUri() === uri && !isCreatorPreviewActive()) {
+          return ApplyLyrics(lyrics);
+        }
+      }).catch(error => playbackLogger.error("Could not load lyrics", error));
     }
 
-    $showNpvDynamicBg.listen((v) => {
-      if (!v) {
-        CleanupNowBarDynamicBgLets();
-      } else {
-        scheduleNowPlayingBarDynamicBackgroundApply();
-      }
-    });
-
-    startNowPlayingBarObserver();
-    scheduleNowPlayingBarDynamicBackgroundApply();
-
-    Global.Event.listen("fullscreen:open", () => {
-      CleanupNowBarDynamicBgLets();
-    });
-
-    Global.Event.listen("fullscreen:exit", () => {
-      scheduleNowPlayingBarDynamicBackgroundApply();
-    });
-
-    async function onSongChange(event: any) {
+    let lastSongUri: string | undefined;
+    let lastCover: string | undefined;
+    function onSongChange(event: any) {
+      const songUri = event?.data?.item?.uri ?? SpotifyPlayer.GetUri();
+      const cover = SpotifyPlayer.GetCover("large");
+      const changed = songUri !== lastSongUri;
+      if (!changed && cover === lastCover) return;
+      lastSongUri = songUri;
+      lastCover = cover;
       playbackLogger.debug("Song change pipeline");
       const contentType = SpotifyPlayer.GetContentType();
       playbackLogger.debug("Detected content type", contentType);
@@ -685,7 +529,7 @@ async function main() {
         PageContainer?.classList.remove("episode-content-type");
       }
 
-      if (!button.Registered) {
+      if (button && !button.Registered) {
         button.Button.register();
         button.Registered = true;
       }
@@ -698,42 +542,15 @@ async function main() {
         }
       }
 
-      const songUri = event?.data?.item?.uri;
-      if (songUri && !isCreatorPreviewActive()) {
-        fetchLyrics(songUri).then((lyrics) => {
-          if (!isCreatorPreviewActive()) return ApplyLyrics(lyrics);
-        });
-      }
-
-      const _staticBgMode = $staticBackgroundMode.get();
-      if (
-        _staticBgMode !== "off" &&
-        !SpotifyPlayer.IsDJ() &&
-        (_staticBgMode === "auto" || _staticBgMode === "artistHeader")
-      ) {
-        const Artists = SpotifyPlayer.GetArtists();
-        const Artist =
-          Artists?.map((artist) => artist.uri?.replace("spotify:artist:", ""))[0] ?? undefined;
-        try {
-          void GetStaticBackground(Artist, SpotifyPlayer.GetId());
-        } catch {
-          dynamicBgLogger.error("Unable to prefetch static background");
-        }
-      }
-
-      try {
-        void scheduleNowPlayingBarDynamicBackgroundApply();
-      } catch (err) {
-        dynamicBgLogger.error("Failed applying dynamic background to now playing bar", err);
-      }
+      // A cover replacement on the same URI must not recreate the lyric list.
+      if (changed && songUri && !isCreatorPreviewActive()) resolveForPage(songUri);
+      scheduleNowPlayingBarDynamicBackgroundApply();
 
       const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
       if (!contentBox || $staticBackgroundMode.get() === "color") return;
-      try {
-        void ApplyDynamicBackground(contentBox, "lpagebg");
-      } catch (err) {
+      void ApplyDynamicBackground(contentBox, "lpagebg").catch(err => {
         dynamicBgLogger.error("Failed applying dynamic background to page", err);
-      }
+      });
     }
     Global.Event.listen("playback:songchange", onSongChange);
 
@@ -743,31 +560,12 @@ async function main() {
       if (!uri) return;
       // Transient failures are not settled, so this retries after reconnecting
       // while durable hits, misses, and queued results keep their cache policy.
-      fetchLyrics(uri).then((lyrics) => {
-        if (!isCreatorPreviewActive()) ApplyLyrics(lyrics);
-      });
+      resolveForPage(uri);
     });
 
-    const _initStaticBgMode = $staticBackgroundMode.get();
-    if (
-      _initStaticBgMode !== "off" &&
-      !SpotifyPlayer.IsDJ() &&
-      (_initStaticBgMode === "auto" || _initStaticBgMode === "artistHeader")
-    ) {
-      const Artists = SpotifyPlayer.GetArtists();
-      const Artist =
-        Artists?.map((artist) => artist.uri?.replace("spotify:artist:", ""))[0] ?? undefined;
-      runOptionalStartupTask(
-        () => GetStaticBackground(Artist, SpotifyPlayer.GetId()),
-        (error) => dynamicBgLogger.error("Unable to prefetch static background", error)
-      );
-    }
-
-    new IntervalManager(ScrollingIntervalTime, () => {
-      if (ScrollSimplebar) {
-        ScrollToActiveLine(ScrollSimplebar);
-      }
-    }).Start();
+    Global.Event.listen("lyrics:frame", (_position, _raw, clock) => {
+      if (ScrollSimplebar) ScrollToActiveLine(ScrollSimplebar, clock);
+    });
 
     interface Location {
       pathname: string;
@@ -798,12 +596,12 @@ async function main() {
         // current fullscreen element while dismantling cinema/lyrics layout;
         // exiting it here would emit fullscreenchange immediately after
         // Creator mounts and make Creator interpret the handoff as Escape.
-        if (Fullscreen.IsOpen) await Fullscreen.Close(false, true);
+        if (Fullscreen.IsOpen) await Fullscreen.Close({ preserveDocumentFullscreen: true });
         if (!routeIsCurrent()) {
           await CancelPreparedLyricCreatorFullscreen();
           return;
         }
-        // OpenPage performs the singleton hand-off when the NPV card, PiP, or
+        // OpenPage performs the singleton hand-off when the NPV card or
         // another bounded owner currently holds the renderer. Calling it even
         // when IsOpened is true is what lets its ownership guards run.
         await PageView.Open();
@@ -814,6 +612,12 @@ async function main() {
         OpenLyricCreator();
         if (button) button.Button.active = true;
       } else {
+        // Native searches publish a new history entry on every keystroke.
+        if (!IsLyricCreatorOpen() && lastLocation?.pathname !== "/IcyLyrics" &&
+            lastLocation?.pathname !== "/IcyLyrics/creator") {
+          lastLocation = location;
+          return;
+        }
         await CloseLyricCreator();
         if (!routeIsCurrent()) return;
         if (
@@ -929,41 +733,6 @@ async function main() {
     }); */
 
     {
-      type LoopType = "context" | "track" | "none";
-      let lastLoopType: LoopType | null = null;
-      // These interval managers are intentionally not stored in variables that are used elsewhere
-      // They are self-running background processes that continue to run throughout the app lifecycle
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(Infinity, () => {
-        const LoopState = Spicetify.Player.getRepeat();
-        const LoopType: LoopType = LoopState === 1 ? "context" : LoopState === 2 ? "track" : "none";
-        SpotifyPlayer.LoopType = LoopType;
-        if (lastLoopType !== LoopType) {
-          Global.Event.evoke("playback:loop", LoopType);
-        }
-        lastLoopType = LoopType;
-      }).Start();
-    }
-
-    {
-      type ShuffleType = "smart" | "normal" | "none";
-      let lastShuffleType: ShuffleType | null = null;
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(Infinity, () => {
-        const ShuffleType: ShuffleType = (Spicetify.Player as any).origin._state.smartShuffle
-          ? "smart"
-          : (Spicetify.Player as any).origin._state.shuffle
-            ? "normal"
-            : "none";
-        SpotifyPlayer.ShuffleType = ShuffleType;
-        if (lastShuffleType !== ShuffleType) {
-          Global.Event.evoke("playback:shuffle", ShuffleType);
-        }
-        lastShuffleType = ShuffleType;
-      }).Start();
-    }
-
-    {
       // Volume changes from anywhere (Spotify's own slider, media keys, another
       // device, our own setVolume) arrive on this native emitter, so there's nothing
       // to poll. `_events` is an undocumented internal — if Spotify ever drops it the
@@ -986,54 +755,6 @@ async function main() {
           }
         }
       );
-    }
-
-    {
-      let lastPosition = 0;
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(0.5, () => {
-        const pos = SpotifyPlayer.GetPosition();
-        if (pos !== lastPosition) {
-          Global.Event.evoke("playback:position", pos);
-        }
-        lastPosition = pos;
-      }).Start();
-    }
-
-    /* {
-      let lastPosition = 0;
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      new IntervalManager(Infinity, () => {
-        const pos = SpotifyPlayer.GetPosition();
-        if (pos !== lastPosition) {
-          Global.Event.evoke("playback:position_smooth", pos);
-        }
-        lastPosition = pos;
-      }).Start();
-    } */
-
-    {
-      let lastTimeout: any;
-      Global.Event.listen("lyrics:apply", () => {
-        if (lastTimeout !== undefined) {
-          clearTimeout(lastTimeout);
-          lastTimeout = undefined;
-        }
-        lastTimeout = setTimeout(async () => {
-          const currentSongLyrics = $currentLyricsData.get();
-          if (currentSongLyrics && currentSongLyrics !== `NO_LYRICS:${SpotifyPlayer.GetUri()}`) {
-            const parsedLyrics = JSON.parse(currentSongLyrics);
-            if (parsedLyrics?.uri !== SpotifyPlayer.GetUri()) {
-              const refetchUri = SpotifyPlayer.GetUri();
-              if (refetchUri && !isCreatorPreviewActive()) {
-                fetchLyrics(refetchUri).then((lyrics) => {
-                  if (!isCreatorPreviewActive()) return ApplyLyrics(lyrics);
-                });
-              }
-            }
-          }
-        }, 1000);
-      });
     }
 
     SpotifyPlayer.IsPlaying = IsPlaying();
@@ -1091,9 +812,17 @@ async function main() {
 
   runThemeMatcher();
 
-  Spicetify.Keyboard.registerImportantShortcut(Spicetify.Keyboard.KEYS.ESCAPE, async () => {
+  // Keyboard is injected separately from the platform API on some clients.
+  function registerShortcut(key: "ESCAPE" | "F11", callback: () => Promise<void>) {
+    Whentil.When(
+      () => typeof Spicetify.Keyboard?.registerImportantShortcut === "function" &&
+        Spicetify.Keyboard.KEYS?.[key] != null,
+      () => Spicetify.Keyboard.registerImportantShortcut(Spicetify.Keyboard.KEYS[key], callback)
+    );
+  }
+
+  registerShortcut("ESCAPE", async () => {
     if (IsLyricCreatorOpen()) return;
-    if (IsPIP) return;
     if (Fullscreen.CinemaViewOpen) {
       await Fullscreen.Close();
       Session.GoBack();
@@ -1108,9 +837,8 @@ async function main() {
     }
   });
 
-  Spicetify.Keyboard.registerImportantShortcut(Spicetify.Keyboard.KEYS.F11, async () => {
+  registerShortcut("F11", async () => {
     if (IsLyricCreatorOpen()) return;
-    if (IsPIP) return;
     if (Fullscreen.IsOpen) {
       if (!Fullscreen.CinemaViewOpen) {
         Fullscreen.CinemaViewOpen = true;

@@ -524,17 +524,6 @@
   --DefaultLyricsSize: clamp(0.8rem, calc(1cqw * 5), 2.5rem);
 }
 
-/* Popup (PiP) static lyrics: kept intentionally a touch smaller than synced
-   lines, but bumped well above the default static floor so they stay
-   readable in the small popup window. Specificity (1,5,0) beats the base
-   static rule above (1,4,0). */
-.icy-pip-wrapper
-  #IcyLyricsPage.IcyRenderer
-  .LyricsContainer
-  .IcyLyricsScrollContainer[data-lyrics-type="Static"] {
-  --DefaultLyricsSize: clamp(1.4rem, calc(1cqw * 6), 2.3rem);
-}
-
 #IcyLyricsPage.IcyRenderer
   .LyricsContainer
   .IcyLyricsScrollContainer[data-lyrics-type="Static"]

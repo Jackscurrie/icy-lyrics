@@ -84,6 +84,50 @@ function apiResult(data: unknown, httpStatus = 200) {
 }
 
 describe("Lyric Creator source preference", () => {
+  it("respects exact-URI negative cache hits only for Auto", async () => {
+    mocks.currentLyricsData.mockReturnValue(`NO_LYRICS:${TRACK_URI}`);
+    expect((await creatorData.loadLyricsForCreator(TRACK_URI)).lyrics).toBeNull();
+    expect(mocks.getCachedLyrics).not.toHaveBeenCalled();
+    mocks.currentLyricsData.mockReturnValue("NO_LYRICS:spotify:track:other");
+    mocks.getCachedLyrics.mockResolvedValueOnce("NO_LYRICS");
+    expect((await creatorData.loadLyricsForCreator(TRACK_URI)).lyrics).toBeNull();
+    expect(mocks.getCachedLyrics).toHaveBeenCalledExactlyOnceWith(TRACK_URI);
+    expect(mocks.lookupIcyDatabase).not.toHaveBeenCalled();
+    await creatorData.loadLyricsForCreator(TRACK_URI, undefined, "icy");
+    expect(mocks.lookupIcyDatabase).toHaveBeenCalledOnce();
+  });
+  it("shares concurrent Auto provider requests and processing, keeping explicit requests separate", async () => {
+    const lyrics = { Type: "Static", Lines: [{ Text: "test" }], source: "aml" };
+    mocks.decodeLyricsPayload.mockImplementation(async () => ({ ...lyrics }));
+    mocks.query.mockResolvedValue(apiResult(lyrics));
+    const [first, second, manual] = await Promise.all([
+      creatorData.loadLyricsForCreator(TRACK_URI, new AbortController().signal),
+      creatorData.loadLyricsForCreator(TRACK_URI, new AbortController().signal),
+      creatorData.loadLyricsForCreator(TRACK_URI, undefined, "aml"),
+    ]);
+    expect(mocks.lookupIcyDatabase).toHaveBeenCalledOnce();
+    expect(mocks.lyricsFromIcyDatabase).toHaveBeenCalledOnce();
+    expect(mocks.query).toHaveBeenCalledTimes(2);
+    expect(mocks.decodeLyricsPayload).toHaveBeenCalledTimes(2);
+    expect(mocks.processLyrics).toHaveBeenCalledTimes(2);
+    expect(first.lyrics).toBe(second.lyrics);
+    expect(first.lyrics).not.toBe(manual.lyrics);
+    expect(manual.source.code).toBe("aml");
+  });
+
+  it("drops canceled Auto responses before TTML conversion or fallback lookup", async () => {
+    const controller = new AbortController();
+    let complete!: (value: unknown) => void;
+    mocks.lookupIcyDatabase.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const result = creatorData.loadLyricsForCreator(TRACK_URI, controller.signal);
+    await vi.waitFor(() => expect(mocks.lookupIcyDatabase).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    complete({ kind: "found" });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(mocks.lyricsFromIcyDatabase).not.toHaveBeenCalled();
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
   it("keeps Auto on the existing query contract", () => {
     expect(creatorData.buildCreatorLyricsQueryVariables(TRACK_ID, "auto")).toEqual({
       id: TRACK_ID,
@@ -146,7 +190,7 @@ describe("Lyric Creator source preference", () => {
 
     const loaded = await creatorData.loadLyricsForCreator(TRACK_URI, undefined, "auto");
 
-    expect(mocks.lookupIcyDatabase).toHaveBeenCalledWith(TRACK_URI, { signal: undefined });
+    expect(mocks.lookupIcyDatabase).toHaveBeenCalledWith(TRACK_URI, { signal: expect.any(AbortSignal) });
     expect(mocks.query).not.toHaveBeenCalled();
     expect(loaded.lyrics).toBe(icyLyrics);
     expect(loaded.source).toMatchObject({ code: "icy", label: "Icy Lyrics Database" });

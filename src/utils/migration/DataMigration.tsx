@@ -29,7 +29,6 @@ const LEGACY_KEYS = [
   "skip-spicy-font",
   "skipIcyFont",
   "skipSpicyFont",
-  "disablePopupLyrics",
   "staticBackground",
   "staticBackgroundType",
   "hide_npv_bg",

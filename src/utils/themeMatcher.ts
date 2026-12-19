@@ -29,7 +29,9 @@ export function watchMarketplaceUserCss(): () => void {
     onMarketplaceUserCssDetected(userCssText);
 
   const getMarketplaceUserCssEl = () =>
-    document.body?.querySelector(":scope > .marketplaceUserCSS") ?? null;
+    Array.from(document.body?.children ?? []).find((child) =>
+      child.classList.contains("marketplaceUserCSS")
+    ) ?? null;
 
   const detachCssObserver = () => {
     cssObserver?.disconnect();
@@ -83,7 +85,7 @@ export function watchMarketplaceUserCss(): () => void {
   };
 
   const bodyObserver = new MutationObserver(sync);
-  bodyObserver.observe(document.body, { childList: true, subtree: true });
+  bodyObserver.observe(document.body, { childList: true });
 
   // Initial sync (handles already-present element)
   sync();

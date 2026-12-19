@@ -1,16 +1,12 @@
 import SimpleBar from "simplebar";
-import { IntervalManager } from "../../IntervalManager.ts";
-import {
-  IsMouseInLyricsPage,
-  LyricsPageMouseEnter,
-  LyricsPageMouseLeave,
-  SetIsMouseInLyricsPage,
-} from "../Page/IsHovering.ts";
 import { PageContainer } from "../../../components/Pages/PageView.ts";
 
-export let ScrollSimplebar: any | null = null;
+// This bundled SimpleBar instance is exclusively mounted by the lyric
+// renderer. Its declarative API would search every added and removed
+// subtree in Spotify, including search results when no lyrics are open.
+SimpleBar.removeObserver();
 
-const ElementEventQuery = ".ContentBox .LyricsContainer";
+export let ScrollSimplebar: SimpleBar | null = null;
 
 export function MountScrollSimplebar() {
   if (!PageContainer) {
@@ -27,46 +23,17 @@ export function MountScrollSimplebar() {
   }
 
   ScrollSimplebar = new SimpleBar(LyricsContainer, { autoHide: false });
-
-  PageContainer
-    .querySelector<HTMLElement>(ElementEventQuery)
-    ?.addEventListener("mouseenter", LyricsPageMouseEnter);
-  PageContainer
-    .querySelector<HTMLElement>(ElementEventQuery)
-    ?.addEventListener("mouseleave", LyricsPageMouseLeave);
+  // The virtualizer sets the height of the vertical list explicitly. Keep
+  // SimpleBar's size observer, but skip the horizontal-content observer
+  // that queues a full layout pass on every row swap and focus handoff.
+  if (ScrollSimplebar.resizeObserver) ScrollSimplebar.mutationObserver?.disconnect();
 }
 
 export function ClearScrollSimplebar() {
   ScrollSimplebar?.unMount();
   ScrollSimplebar = null;
-  SetIsMouseInLyricsPage(false);
-  if (PageContainer) {
-    PageContainer
-      .querySelector<HTMLElement>(ElementEventQuery)
-      ?.removeEventListener("mouseenter", LyricsPageMouseEnter);
-    PageContainer
-      .querySelector<HTMLElement>(ElementEventQuery)
-      ?.removeEventListener("mouseleave", LyricsPageMouseLeave);
-  }
 }
 
 export function RecalculateScrollSimplebar() {
   ScrollSimplebar?.recalculate();
 }
-
-new IntervalManager(Infinity, () => {
-  if (!PageContainer) return;
-  const LyricsContainer = PageContainer.querySelector<HTMLElement>(
-    ".LyricsContainer .LyricsContent"
-  );
-  if (!LyricsContainer || !ScrollSimplebar) return;
-  if (IsMouseInLyricsPage) {
-    LyricsContainer.classList.remove("hide-scrollbar");
-  } else {
-    if (ScrollSimplebar.isDragging) {
-      LyricsContainer.classList.remove("hide-scrollbar");
-    } else {
-      LyricsContainer.classList.add("hide-scrollbar");
-    }
-  }
-}).Start();

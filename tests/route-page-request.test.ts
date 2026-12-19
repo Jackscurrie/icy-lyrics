@@ -30,6 +30,20 @@ describe("lyrics button route readiness", () => {
     };
   }
 
+  it("opens on a ready notification without polling or navigating twice", () => {
+    const test = setup();
+    const open = vi.fn();
+    test.controller.request(open);
+    test.setPage({});
+    test.controller.onPageReady();
+    test.controller.onPageReady();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    test.controller.request(open);
+    expect(test.navigate).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it("waits for an actually ready page before entering fullscreen, then stops polling", () => {
     const test = setup();
     const open = vi.fn();

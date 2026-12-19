@@ -11,11 +11,9 @@ import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
 import PageView, { PageContainer } from "../Pages/PageView.ts";
 import { Icons } from "../Styling/Icons.ts";
 import Fullscreen, { CleanupMediaBox, SetControlsDragLock } from "./Fullscreen.ts";
-import { IsPIP } from "./PopupLyrics.ts";
 import { IsCompactMode } from "./CompactMode.ts";
 import { Maid } from "../../modules/Maid.ts";
 import Scheduler from "../../modules/Scheduler.ts";
-import Whentil from "../../modules/Whentil.ts";
 
 // Define interfaces for our control instances
 interface PlaybackControlsInstance {
@@ -44,7 +42,6 @@ let ActiveVolumeControlInstance: VolumeControlInstance | null = null;
 const ActiveSongProgressBarInstance_Map = new Map<string, any>();
 let ActiveSetupSongProgressBarInstance: SongProgressBarInstance | null = null;
 
-let ActiveHeartMaid: Maid | null = null;
 
 // let ActiveArtworkHlsInstance: Hls | null = null;
 
@@ -109,12 +106,11 @@ function ApplyMarquee(baseWidth, elementWidth, name) {
     };
 } */
 
-let NowBarFullscreenMaid: Maid | null = null;
 
 function PositionTimelineElement(TimelineElem: HTMLElement) {
-  const forceInsideMediaContent = IsCompactMode() || IsPIP || !$timelineOutsideMediaContent.get();
+  const forceInsideMediaContent = IsCompactMode() || !$timelineOutsideMediaContent.get();
   if (forceInsideMediaContent) {
-    // In CompactMode, PIP, or when setting is off: place inside .MediaContent
+    // In CompactMode or when setting is off: place inside .MediaContent
     const MediaContent = PageContainer?.querySelector<HTMLElement>(
       ".ContentBox .NowBar .Header .MediaBox .MediaContent"
     );
@@ -152,12 +148,7 @@ function OpenNowBar(skipSaving: boolean = false) {
 
   if (!skipSaving) $isNowBarOpen.set(true);
 
-  setTimeout(() => {
-    // console.log("Resizing Lyrics Container");
-    GetCurrentLyricsContainerInstance()?.Resize();
-    // console.log("Forcing Scroll");
-    QueueForceScroll();
-  }, 10);
+  GetCurrentLyricsContainerInstance()?.Resize();
 
   if (Fullscreen.IsOpen) {
     const MediaBox = PageContainer.querySelector(
@@ -174,75 +165,6 @@ function OpenNowBar(skipSaving: boolean = false) {
     // Let's Apply more data into the fullscreen mode.
     {
       const AppendQueue: HTMLElement[] = [];
-      if (NowBarFullscreenMaid && !NowBarFullscreenMaid?.IsDestroyed()) {
-        NowBarFullscreenMaid.Destroy();
-      }
-      NowBarFullscreenMaid = new Maid();
-      {
-        /* const AlbumNameElement = document.createElement("div");
-                AlbumNameElement.classList.add("AlbumData");
-                AlbumNameElement.innerHTML = `<span>${SpotifyPlayer.GetAlbumName()}</span>`;
-                AppendQueue.push(AlbumNameElement); */
-        const HeartElement = document.createElement("div");
-        HeartElement.classList.add("Heart");
-        HeartElement.innerHTML = Icons.Heart;
-        ActiveHeartMaid = NowBarFullscreenMaid.Give(new Maid());
-
-        // Make SVG elements non-interactive to prevent them from capturing clicks
-        const svgElement = HeartElement.querySelector("svg");
-        if (svgElement) {
-          svgElement.style.pointerEvents = "none";
-          // Also set pointer-events: none for all child paths
-          const paths = svgElement.querySelectorAll("path");
-          paths.forEach((path) => {
-            path.style.pointerEvents = "none";
-          });
-        }
-
-        const onclick = () => {
-          if (SpotifyPlayer.GetContentType() === "episode") return;
-
-          const IsLiked = SpotifyPlayer.IsLiked();
-          if (IsLiked) {
-            HeartElement.classList.remove("Filled");
-            HeartElement.classList.remove("press02");
-            HeartElement.classList.add("reverse_press02");
-            setTimeout(() => {
-              HeartElement.classList.remove("reverse_press02");
-            }, 160);
-          } else {
-            HeartElement.classList.add("Filled");
-            HeartElement.classList.remove("reverse_press02");
-            HeartElement.classList.add("press02");
-            setTimeout(() => {
-              HeartElement.classList.remove("press02");
-            }, 100);
-          }
-
-          SpotifyPlayer.ToggleLike();
-        };
-
-        HeartElement.addEventListener("click", onclick);
-        ActiveHeartMaid.Give(() => {
-          HeartElement.removeEventListener("click", onclick);
-        });
-
-        let lastStatus: boolean | null = null;
-        ActiveHeartMaid.Give(
-          Scheduler.Interval(() => {
-            const IsLiked = SpotifyPlayer.IsLiked();
-            if (IsLiked === lastStatus) return;
-            lastStatus = IsLiked;
-            if (IsLiked) {
-              HeartElement.classList.add("Filled");
-            } else {
-              HeartElement.classList.remove("Filled");
-            }
-          }, 50)
-        );
-
-        AppendQueue.push(HeartElement);
-      }
 
       const SetupPlaybackControls = () => {
         const ControlsElement = document.createElement("div");
@@ -262,20 +184,6 @@ function OpenNowBar(skipSaving: boolean = false) {
                         ${SpotifyPlayer.LoopType === "track" ? Icons.LoopTrack : Icons.Loop}
                     </div>
                 `;
-
-        if (SpotifyPlayer.LoopType !== "none") {
-          const loopToggle = ControlsElement.querySelector(".LoopToggle");
-          if (loopToggle) {
-            loopToggle.classList.add("Enabled");
-          }
-        }
-
-        if (SpotifyPlayer.ShuffleType !== "none") {
-          const shuffleToggle = ControlsElement.querySelector(".ShuffleToggle");
-          if (shuffleToggle) {
-            shuffleToggle.classList.add("Enabled");
-          }
-        }
 
         const controlsMaid = new Maid();
 
@@ -321,39 +229,44 @@ function OpenNowBar(skipSaving: boolean = false) {
           SpotifyPlayer.Skip.Next();
         };
 
-        const shuffleHandler = () => {
-          if (!ShuffleControl) return;
-
-          if (SpotifyPlayer.ShuffleType === "none") {
-            SpotifyPlayer.ShuffleType = "normal";
-            ShuffleControl.classList.add("Enabled");
-            Spicetify.Player.setShuffle(true);
-          } else if (SpotifyPlayer.ShuffleType === "normal") {
-            SpotifyPlayer.ShuffleType = "none";
-            ShuffleControl.classList.remove("Enabled");
-            Spicetify.Player.setShuffle(false);
+        // Spotify does not expose a repeat/shuffle change event on all clients.
+        // Only sample those values while these controls exist.
+        let renderedLoop: string | undefined;
+        let renderedShuffle: string | undefined;
+        const syncModes = () => {
+          const repeat = Spicetify.Player.getRepeat?.();
+          const state = (Spicetify.Player as any).origin?._state;
+          const loop = repeat === 1 ? "context" : repeat === 2 ? "track" : "none";
+          const shuffle = state?.smartShuffle ? "smart" : state?.shuffle ? "normal" : "none";
+          if (renderedLoop !== loop && LoopControl) {
+            SpotifyPlayer.LoopType = renderedLoop = loop;
+            LoopControl.innerHTML = loop === "track" ? Icons.LoopTrack : Icons.Loop;
+            LoopControl.classList.toggle("Enabled", loop !== "none");
           }
+          if (renderedShuffle !== shuffle && ShuffleControl) {
+            SpotifyPlayer.ShuffleType = renderedShuffle = shuffle;
+            ShuffleControl.classList.toggle("Enabled", shuffle !== "none");
+          }
+        };
+        syncModes();
+        controlsMaid.Give(Scheduler.Interval(syncModes, 250));
+
+        const shuffleHandler = () => {
+          const enabled = renderedShuffle === "none";
+          renderedShuffle = enabled ? "normal" : "none";
+          SpotifyPlayer.ShuffleType = renderedShuffle;
+          ShuffleControl?.classList.toggle("Enabled", enabled);
+          Spicetify.Player.setShuffle(enabled);
         };
 
         const loopHandler = () => {
           if (!LoopControl) return;
-
-          if (SpotifyPlayer.LoopType === "none") {
-            LoopControl.classList.add("Enabled");
-          } else {
-            LoopControl.classList.remove("Enabled");
-          }
-
-          if (SpotifyPlayer.LoopType === "none") {
-            SpotifyPlayer.LoopType = "context";
-            Spicetify.Player.setRepeat(1);
-          } else if (SpotifyPlayer.LoopType === "context") {
-            SpotifyPlayer.LoopType = "track";
-            Spicetify.Player.setRepeat(2);
-          } else if (SpotifyPlayer.LoopType === "track") {
-            SpotifyPlayer.LoopType = "none";
-            Spicetify.Player.setRepeat(0);
-          }
+          const next = renderedLoop === "none" ? 1 : renderedLoop === "context" ? 2 : 0;
+          renderedLoop = next === 1 ? "context" : next === 2 ? "track" : "none";
+          SpotifyPlayer.LoopType = renderedLoop;
+          LoopControl.innerHTML = next === 2 ? Icons.LoopTrack : Icons.Loop;
+          LoopControl.classList.toggle("Enabled", next !== 0);
+          Spicetify.Player.setRepeat(next);
         };
 
         if (PlayPauseControl) {
@@ -404,8 +317,8 @@ function OpenNowBar(skipSaving: boolean = false) {
 
         // Update initial values
         songProgressBar.Update({
-          duration: SpotifyPlayer.GetPosition() ?? 0,
-          position: SpotifyPlayer.GetDuration() ?? 0,
+          duration: SpotifyPlayer.GetDuration() ?? 0,
+          position: SpotifyPlayer.GetPosition() ?? 0,
         });
 
         const TimelineElem = document.createElement("div");
@@ -429,15 +342,11 @@ function OpenNowBar(skipSaving: boolean = false) {
         let isDragging = false;
         let dragPositionMs: number | null = null; // Track the current drag position in ms
 
+        const PositionElem = TimelineElem.querySelector<HTMLElement>(".Time.Position");
+        const DurationElem = TimelineElem.querySelector<HTMLElement>(".Time.Duration");
+        if (!PositionElem || !DurationElem) return null;
+
         const updateTimelineState = (e = null) => {
-          const PositionElem = TimelineElem.querySelector<HTMLElement>(".Time.Position");
-          const DurationElem = TimelineElem.querySelector<HTMLElement>(".Time.Duration");
-
-          if (!PositionElem || !DurationElem || !SliderBar) {
-            console.error("Missing required elements for timeline update");
-            return;
-          }
-
           // If dragging, use the drag position for the position display
           let positionToShow: number;
           if (isDragging && dragPositionMs !== null) {
@@ -460,8 +369,8 @@ function OpenNowBar(skipSaving: boolean = false) {
           if (!isDragging) {
             SliderBar.style.setProperty("--SliderProgress", sliderPercentage.toString());
           }
-          DurationElem.textContent = formattedDuration;
-          PositionElem.textContent = formattedPosition;
+          if (DurationElem.textContent !== formattedDuration) DurationElem.textContent = formattedDuration;
+          if (PositionElem.textContent !== formattedPosition) PositionElem.textContent = formattedPosition;
         };
 
         const sliderBarHandler = (event: MouseEvent) => {
@@ -535,11 +444,8 @@ function OpenNowBar(skipSaving: boolean = false) {
             positionMs: positionMs,
           });
 
-          const PositionElem = TimelineElem.querySelector<HTMLElement>(".Time.Position");
-          if (PositionElem) {
-            // Show the formatted position for the drag position
-            PositionElem.textContent = songProgressBar.GetFormattedPosition();
-          }
+          const label = songProgressBar.GetFormattedPosition();
+          if (PositionElem.textContent !== label) PositionElem.textContent = label;
         };
 
         const handleDragEnd = (event: MouseEvent | TouchEvent) => {
@@ -613,9 +519,14 @@ function OpenNowBar(skipSaving: boolean = false) {
           }
         });
 
-        // Run initial update
         updateTimelineState();
-        ActiveSongProgressBarInstance_Map.set("updateTimelineState_Function", updateTimelineState);
+        timelineMaid.Give(Scheduler.Interval(() => {
+          if (!isDragging && Spicetify.Player.isPlaying()) updateTimelineState();
+        }, 500));
+        const progressId = Global.Event.listen("playback:progress", () => {
+          if (!isDragging && !Spicetify.Player.isPlaying()) updateTimelineState();
+        });
+        timelineMaid.Give(() => { Global.Event.unListen(progressId); });
 
         const cleanup = () => {
           timelineMaid.Destroy();
@@ -627,7 +538,7 @@ function OpenNowBar(skipSaving: boolean = false) {
 
         return {
           Apply: () => {
-            if (IsCompactMode() || IsPIP || !$timelineOutsideMediaContent.get()) {
+            if (IsCompactMode() || !$timelineOutsideMediaContent.get()) {
               // Timeline goes inside MediaContent with the other fullscreen
               // playback controls.
               AppendQueue.push(TimelineElem);
@@ -652,8 +563,7 @@ function OpenNowBar(skipSaving: boolean = false) {
                     <div class="VolumeIcon">${Icons.Volume}</div>
                 `;
 
-        // Same trick the Heart uses — the SVG would otherwise swallow the clicks
-        // meant for the .VolumeIcon container.
+        // Let clicks on the SVG reach the volume button.
         const svgElement = VolumeElement.querySelector("svg");
         if (svgElement) {
           svgElement.style.pointerEvents = "none";
@@ -860,53 +770,9 @@ function OpenNowBar(skipSaving: boolean = false) {
         ActiveSetupSongProgressBarInstance.Apply();
       }
 
-      // Use a more reliable approach to add elements
-      Whentil.When(
-        () =>
-          PageContainer?.querySelector(
-            ".ContentBox .NowBar .Header .MediaBox .MediaContent"
-          ),
-        () => {
-          const MediaContent = PageContainer?.querySelector(
-            ".ContentBox .NowBar .Header .MediaBox .MediaContent"
-          );
-          if (!MediaContent) return;
-
-          // Create a temporary fragment to avoid multiple reflows
-          const fragment = document.createDocumentFragment();
-          AppendQueue.forEach((element) => {
-            fragment.appendChild(element);
-          });
-
-          // PageView owns .ViewControls as a stable ContentBox-level overlay.
-          // Only refresh the fullscreen media controls in MediaContent.
-          MediaContent.replaceChildren(fragment);
-
-          /* AppendQueue.forEach((element) => {
-                        if (element.classList.contains("marqueeify")) {
-                            const childMarquee = element.querySelector("span");
-                            if (!childMarquee) return;
-
-                            // Use text measurement instead of element width
-                            const textWidth = measureTextWidth(childMarquee.textContent || "");
-
-                            // Only apply marquee if text width is greater than 200px
-                            if (textWidth > 200) {
-                                const marquee = ApplyMarquee(
-                                    element.getAttribute("marquee-base-width") ?? "100%",
-                                    `${textWidth}px`,
-                                    "albumName"
-                                );
-                                childMarquee.style.animation = `${marquee.getComputedName()} 25s linear infinite`;
-                            } else {
-                                // Center the text if it doesn't need marquee
-                                childMarquee.style.textAlign = "center";
-                                childMarquee.style.width = "100%";
-                            }
-                        }
-                    }); */
-        }
-      );
+      // MediaBox is this page's MediaContent. A delayed global query could
+      // attach stale controls to the next page after a quick close.
+      MediaBox.replaceChildren(...AppendQueue);
     }
   }
 
@@ -1004,10 +870,6 @@ function OpenNowBar(skipSaving: boolean = false) {
 }
 
 function CleanUpActiveComponents() {
-  if (NowBarFullscreenMaid && !NowBarFullscreenMaid?.IsDestroyed()) {
-    NowBarFullscreenMaid.Destroy();
-  }
-
   // // console.log("Started CleanUpActiveComponents Process");
   if (ActivePlaybackControlsInstance) {
     ActivePlaybackControlsInstance?.CleanUp();
@@ -1037,9 +899,6 @@ function CleanUpActiveComponents() {
   );
 
   if (MediaContent) {
-    const heart = MediaContent.querySelector(".Heart");
-    if (heart) MediaContent.removeChild(heart);
-
     const playbackControls = MediaContent.querySelector(".PlaybackControls");
     if (playbackControls) MediaContent.removeChild(playbackControls);
 
@@ -1073,12 +932,7 @@ function CloseNowBar() {
     icyLyricsPage.classList.add("NowBarStatus__Closed");
   }
 
-  setTimeout(() => {
-    // console.log("Resizing Lyrics Container");
-    GetCurrentLyricsContainerInstance()?.Resize();
-    // console.log("Forcing Scroll");
-    QueueForceScroll();
-  }, 10);
+  GetCurrentLyricsContainerInstance()?.Resize();
 
   PageView.AppendViewControls(true);
 }
@@ -1214,157 +1068,99 @@ async function getAVCStreamUrl(manifestUrl: string) {
     }
 } */
 
+// One page can open as a route and immediately enter fullscreen. Share
+// artwork work between these requests, without treating A -> B -> A as the
+// same generation (an older transition must never cover the current art).
+const currentCovers = new WeakMap<HTMLElement, { cover: string }>();
+const metadataTimers = new WeakMap<Element, number>();
+
+async function updateCover(container: HTMLElement, cover: string) {
+  if (currentCovers.get(container)?.cover === cover) return;
+  const from = container.querySelector<HTMLElement>(".fi_FromImage");
+  const to = container.querySelector<HTMLElement>(".ti_ToImage");
+  if (!from || !to) return;
+  const request = { cover };
+  currentCovers.set(container, request);
+  const ownsCover = () => container.isConnected && currentCovers.get(container) === request;
+  const url = cover.startsWith("spotify:image:")
+    ? `https://i.scdn.co/image/${cover.slice("spotify:image:".length)}`
+    : cover;
+  try {
+    const previous = container.getAttribute("last-image");
+    if (cover === previous) {
+      // The previous cover may still be on the incoming layer if the track
+      // changed twice while it was fading in. Settle that layer immediately.
+      const restored = container.getAttribute("last-image-url") ?? url;
+      const background = `url("${restored}")`;
+      if (from.style.backgroundImage !== background) from.style.backgroundImage = background;
+      from.classList.add("containsImage");
+      from.classList.remove("MB_anim_fimg");
+      to.classList.remove("MB_anim_enter");
+      to.classList.add("MB_hidden");
+      return;
+    }
+
+    const displayUrl = cover.startsWith("spotify:local")
+      ? url
+      : (await BlobURLMaker(url).catch(() => null)) ?? url;
+    if (!ownsCover()) return;
+    container.setAttribute("last-image", cover);
+    container.setAttribute("last-image-url", displayUrl);
+    const background = `url("${displayUrl}")`;
+    if (!from.classList.contains("containsImage")) {
+      from.style.backgroundImage = background;
+      from.classList.add("containsImage");
+      to.classList.add("MB_hidden");
+      return;
+    }
+
+    to.style.backgroundImage = background;
+    to.classList.remove("MB_hidden");
+    to.classList.add("containsImage", "MB_anim_enter");
+    from.classList.add("MB_anim_fimg");
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 1100));
+    if (!ownsCover()) return;
+    from.style.backgroundImage = background;
+    from.classList.remove("MB_anim_fimg");
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        from.removeEventListener("transitionend", onEnd);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const onEnd = (event: TransitionEvent) => {
+        if (event.target === from && event.propertyName === "opacity") finish();
+      };
+      const timer = window.setTimeout(finish, 950);
+      from.addEventListener("transitionend", onEnd);
+    });
+    if (!ownsCover()) return;
+    to.classList.add("MB_hidden");
+    to.classList.remove("MB_anim_enter");
+  } finally {
+    if (currentCovers.get(container) === request) currentCovers.delete(container);
+  }
+}
+
 function UpdateNowBar(force = false) {
+  if (!$isNowBarOpen.get() && !force) return;
   const NowBar = PageContainer?.querySelector(".ContentBox .NowBar");
   if (!NowBar) return;
 
-  const waitForTransitionEnd = (
-    el: HTMLElement,
-    propertyName: string,
-    timeoutMs: number,
-  ) =>
-    new Promise<void>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        el.removeEventListener("transitionend", onEnd);
-        clearTimeout(t);
-        resolve();
-      };
-      const onEnd = (e: TransitionEvent) => {
-        if (e.target === el && e.propertyName === propertyName) finish();
-      };
-      const t = window.setTimeout(finish, timeoutMs);
-      el.addEventListener("transitionend", onEnd);
-    });
-
-  //const ArtistsDiv = NowBar.querySelector(".Header .Metadata .Artists");
-  const MetadataContainer = NowBar.querySelector(".Header .Metadata");
-  const MediaImageContainer = NowBar.querySelector<HTMLDivElement>(".Header .MediaBox .MediaImageContainer");
-  const SongNameSpan = MetadataContainer.querySelector<HTMLElement>(".SongName span");
-  //const MediaBox = NowBar.querySelector(".Header .MediaBox");
-  //const SongName = NowBar.querySelector(".Header .Metadata .SongName");
-
-  if (!$isNowBarOpen.get() && !force) return;
-
   const coverArt = SpotifyPlayer.GetCover("xlarge");
+  const MediaImageContainer = NowBar.querySelector<HTMLElement>(".Header .MediaBox .MediaImageContainer");
+  if (MediaImageContainer && coverArt) void updateCover(MediaImageContainer, coverArt);
 
-  // If we have no container or cover art, bail out early
-  if (!MediaImageContainer || !coverArt) {
-    return;
-  }
-
-  const previousCoverArt = MediaImageContainer.getAttribute("last-image");
-  const previousCoverArtUrl = MediaImageContainer.getAttribute("last-image-url");
-  const isLocalCover = coverArt.startsWith("spotify:local");
-  // Only `spotify:image:` URIs live on scdn. Local URIs and already-absolute URLs
-  // (e.g. the `SongPlaceholderFull.png` fallback) must be used verbatim — blindly
-  // prefixing them produces `https://i.scdn.co/image/https://…` and a 404.
-  const finalUrl = coverArt.startsWith("spotify:image:")
-    ? `https://i.scdn.co/image/${coverArt.slice("spotify:image:".length)}`
-    : coverArt;
-
-  // Avoid re-running if the artwork hasn't changed
-  if (previousCoverArt === coverArt) {
-    // DOM can temporarily lose its background/classes between rapid updates/remounts.
-    // If the cover is logically the same, restore the image without triggering animation.
-    const fromImage = MediaImageContainer.querySelector<HTMLDivElement>(".fi_FromImage");
-    const toImage = MediaImageContainer.querySelector<HTMLDivElement>(".ti_ToImage");
-    const restoredUrl = previousCoverArtUrl ?? finalUrl;
-
-    if (fromImage) {
-      const hasBg = !!fromImage.style.backgroundImage && fromImage.style.backgroundImage !== "none";
-      if (!fromImage.classList.contains("containsImage") || !hasBg) {
-        fromImage.style.backgroundImage = `url("${restoredUrl}")`;
-        fromImage.classList.add("containsImage");
-      }
-      fromImage.classList.remove("MB_anim_fimg");
-    }
-
-    if (toImage) {
-      toImage.classList.remove("MB_anim_enter");
-      toImage.classList.add("MB_hidden");
-    }
-  } else {
-    // Capture a token for this specific update so we can ignore stale async work
-    const updateToken = `${SpotifyPlayer.GetId() ?? ""}:${coverArt}`;
-    MediaImageContainer.setAttribute("data-update-token", updateToken);
-
-    // Local files don't have a remote scdn URL to fetch; use the cover URL directly.
-    const displayUrlPromise = isLocalCover
-      ? Promise.resolve(finalUrl)
-      : BlobURLMaker(finalUrl)
-          .then((blobUrl) => blobUrl ?? coverArt)
-          .catch(() => coverArt);
-
-    displayUrlPromise
-      .then((displayUrl) => {
-        // If the container was removed or a newer update ran while we were loading, skip
-        if (!MediaImageContainer.isConnected) return;
-        const latestToken = MediaImageContainer.getAttribute("data-update-token");
-        if (latestToken !== updateToken) return;
-
-        MediaImageContainer.setAttribute("last-image", coverArt ?? "");
-        MediaImageContainer.setAttribute("last-image-url", displayUrl);
-
-        const fromImage = MediaImageContainer.querySelector<HTMLDivElement>(".fi_FromImage");
-        const toImage = MediaImageContainer.querySelector<HTMLDivElement>(".ti_ToImage");
-
-        // If we don't even have a target image element, bail completely
-        if (!toImage) return;
-
-        toImage.style.backgroundImage = `url("${displayUrl}")`
-        toImage.classList.remove("MB_hidden");
-        toImage.classList.add("containsImage")
-
-        const canAnimate = !!fromImage && fromImage.classList.contains("containsImage");
-
-        // Only run the crossfade animation if fromImage already has an image
-        if (canAnimate) {
-          if (toImage.classList.contains("containsImage")) {
-            toImage.classList.add("MB_anim_enter");
-            fromImage?.classList.add("MB_anim_fimg");
-          }
-
-          setTimeout(async () => {
-            // If another track update happened during the timeout, skip applying stale state
-            const latestInnerToken = MediaImageContainer.getAttribute("data-update-token");
-            if (latestInnerToken !== updateToken) return;
-            fromImage!.style.backgroundImage = `url("${displayUrl}")`
-            fromImage!.classList.add("containsImage");
-
-            // Ensure the fromImage blur overlay fades out (opacity -> 0) before we hide toImage.
-            // `MB_anim_fimg` toggles `fromImage::before { opacity }` with a CSS transition.
-            fromImage!.classList.remove("MB_anim_fimg");
-            await waitForTransitionEnd(fromImage!, "opacity", 950);
-
-            const latestAfterFadeToken = MediaImageContainer.getAttribute("data-update-token");
-            if (latestAfterFadeToken !== updateToken) return;
-            toImage.classList.add("MB_hidden");
-            toImage.classList.remove("MB_anim_enter");
-          }, 1100)
-        } else {
-          // No fromImage image yet: just set fromImage (or fall back to toImage) without animation
-          toImage.classList.remove("MB_anim_enter");
-          toImage.classList.add("MB_hidden");
-
-          if (fromImage) {
-            fromImage.style.backgroundImage = `url("${displayUrl}")`;
-            fromImage.classList.add("containsImage");
-            fromImage.classList.remove("MB_anim_fimg");
-          } else {
-            toImage.classList.remove("MB_hidden");
-            toImage.classList.add("containsImage");
-          }
-        }
-      });
-  }
-
-
+  const MetadataContainer = NowBar.querySelector<HTMLElement>(".Header .Metadata");
+  if (!MetadataContainer) return;
+  const SongNameSpan = MetadataContainer.querySelector<HTMLElement>(".SongName span");
+  // Rebuild once with the final track and host. Earlier timers could unhide
+  // stale links and rebuild every artist multiple times on a single entry.
+  window.clearTimeout(metadataTimers.get(MetadataContainer));
   MetadataContainer.classList.add("tr_VisuallyHidden");
 
-  setTimeout(() => {
+  const updateMetadata = () => {
+    if (!MetadataContainer.isConnected) return;
     const songName = SpotifyPlayer.GetName();
     if (SongNameSpan) {
       SongNameSpan.textContent = songName ?? "";
@@ -1428,8 +1224,14 @@ function UpdateNowBar(force = false) {
       }
     }
 
-    setTimeout(() => MetadataContainer.classList.remove("tr_VisuallyHidden"), 80);
-  }, 350);
+    metadataTimers.set(MetadataContainer, window.setTimeout(() => {
+      MetadataContainer.classList.remove("tr_VisuallyHidden");
+      metadataTimers.delete(MetadataContainer);
+    }, 80));
+  };
+  // No outgoing title to fade on initial mount.
+  if (!SongNameSpan?.textContent) updateMetadata();
+  else metadataTimers.set(MetadataContainer, window.setTimeout(updateMetadata, 350));
 }
 
 
@@ -1461,12 +1263,7 @@ function NowBar_SwapSides() {
     icyLyricsPage.classList.add("NowBarSide__Right");
   }
 
-  setTimeout(() => {
-    // console.log("Resizing Lyrics Container");
-    GetCurrentLyricsContainerInstance()?.Resize();
-    // console.log("Forcing Scroll");
-    QueueForceScroll();
-  }, 10);
+  GetCurrentLyricsContainerInstance()?.Resize();
 }
 
 function Session_NowBar_SetSide() {
@@ -1494,12 +1291,7 @@ function Session_NowBar_SetSide() {
     icyLyricsPage.classList.remove("NowBarSide__Right");
     icyLyricsPage.classList.add("NowBarSide__Left");
   }
-  setTimeout(() => {
-    // console.log("Resizing Lyrics Container");
-    GetCurrentLyricsContainerInstance()?.Resize();
-    // console.log("Forcing Scroll");
-    QueueForceScroll();
-  }, 10);
+  GetCurrentLyricsContainerInstance()?.Resize();
 }
 
 function DeregisterNowBarBtn() {
@@ -1537,59 +1329,6 @@ Global.Event.listen("playback:playpause", (e: { data: { isPaused: boolean } }) =
           SVG.innerHTML = Icons.Pause;
         }
       }
-    }
-  }
-});
-
-Global.Event.listen("playback:loop", (e: string) => {
-  if (Fullscreen.IsOpen) {
-    if (ActivePlaybackControlsInstance) {
-      const PlaybackControls = ActivePlaybackControlsInstance.GetElement();
-      const LoopButton = PlaybackControls.querySelector(".LoopToggle");
-      if (!LoopButton) return;
-
-      const SVG = LoopButton.querySelector("svg");
-      if (!SVG) return;
-
-      if (e === "track") {
-        SVG.innerHTML = Icons.LoopTrack;
-      } else {
-        SVG.innerHTML = Icons.Loop;
-      }
-
-      if (e !== "none") {
-        LoopButton.classList.add("Enabled");
-      } else {
-        LoopButton.classList.remove("Enabled");
-      }
-    }
-  }
-});
-
-Global.Event.listen("playback:shuffle", (e: string) => {
-  if (Fullscreen.IsOpen) {
-    if (ActivePlaybackControlsInstance) {
-      const PlaybackControls = ActivePlaybackControlsInstance.GetElement();
-      const ShuffleButton = PlaybackControls.querySelector(".ShuffleToggle");
-      if (!ShuffleButton) return;
-
-      if (e !== "none") {
-        ShuffleButton.classList.add("Enabled");
-      } else {
-        ShuffleButton.classList.remove("Enabled");
-      }
-    }
-  }
-});
-
-Global.Event.listen("playback:position", (e: number) => {
-  if (Fullscreen.IsOpen) {
-    if (ActiveSetupSongProgressBarInstance) {
-      const updateTimelineState = ActiveSongProgressBarInstance_Map.get(
-        "updateTimelineState_Function"
-      );
-      updateTimelineState(e);
-      // console.log("Timeline Updated!");
     }
   }
 });
