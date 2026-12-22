@@ -96,7 +96,7 @@ class IosAppController(private val host: IosHost, versionName: String, authAvail
             onShowArtworkControls = controller::showArtworkControls, onPlayPause = controller::playPause,
             onPrevious = controller::previous, onNext = controller::next, onSeek = controller::seekTo,
             onReload = controller::reloadLyrics, onGlobalTimingOffset = { controller.setGlobalTimingOffset(it) },
-            onBluetoothTimingOffset = { controller.setBluetoothTimingOffset(it) },
+            onBluetoothTimingOffset = { route, value -> controller.setBluetoothTimingOffset(route, value) },
             onRememberBluetoothOffsets = { controller.setRememberBluetoothOffsets(it) },
             onMixedMediaSide = { controller.setMixedMediaSide(it) }, onBackgroundStyle = { controller.setBackgroundStyle(it) },
             onBackgroundEnabled = { controller.setBackgroundEnabled(it) }, onKeepScreenAwake = { controller.setKeepScreenAwake(it) },

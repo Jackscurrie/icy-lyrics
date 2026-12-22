@@ -5,6 +5,7 @@ import android.os.StrictMode
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.icy.lyrics.BuildConfig
 import com.icy.lyrics.core.lyrics.model.LyricsSource
 import com.icy.lyrics.core.lyrics.model.LyricsSyncKind
 import com.icy.lyrics.core.lyrics.model.SyllableLyrics
@@ -52,7 +53,7 @@ class IcyDatabaseLiveDeviceTest {
       client = client,
       cache = LyricsCacheRepository(DeviceLyricsCacheDao()),
       config = IcyLyricsDatabaseConfig(
-        userAgent = "IcyLyricsAndroid/1.3.0-device-smoke (+https://jackscurrie.com/icy-lyrics)",
+        userAgent = "IcyLyricsAndroid/${BuildConfig.VERSION_NAME}-device-smoke (+https://jackscurrie.com/icy-lyrics)",
       ),
     )
     try {

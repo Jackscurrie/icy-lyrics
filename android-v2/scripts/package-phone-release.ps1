@@ -72,6 +72,7 @@ $buildTools = Get-ChildItem -LiteralPath (Join-Path $SdkPath 'build-tools') -Dir
 if (!$buildTools) { throw 'Installed Android build-tools with apksigner and aapt2 are required.' }
 $apkSigner = Join-Path $buildTools.FullName 'apksigner.bat'
 $aapt = Join-Path $buildTools.FullName 'aapt2.exe'
+$zipAlign = Join-Path $buildTools.FullName 'zipalign.exe'
 $jarSigner = Resolve-JdkTool 'jarsigner'
 $keyTool = Resolve-JdkTool 'keytool'
 
@@ -113,14 +114,20 @@ function Test-ReleaseApk {
         throw "$Flavor APK manifest version, identity, or debuggable state is invalid."
     }
     $manifest = Invoke-CheckedTool $aapt @('dump', 'xmltree', '--file', 'AndroidManifest.xml', $apk)
-    $autoMarkers = @('com.google.android.gms.car.application',
-        'android.intent.category.CAR_LAUNCHER', 'com.icy.lyrics.androidauto.IcyLyricsCarMediaService')
+    $autoMarkers = @('android.intent.category.CAR_LAUNCHER',
+        'com.icy.lyrics.androidauto.IcyLyricsCarActivity')
     foreach ($marker in $autoMarkers) {
         if ($manifest.Contains($marker) -ne $RequiresAuto) {
             throw "$Flavor Android Auto boundary failed for $marker."
         }
     }
+    foreach ($retired in @('com.google.android.gms.car.application',
+        'android.media.browse.MediaBrowserService', 'com.icy.lyrics.androidauto.IcyLyricsCarMediaService',
+        'com.icy.lyrics.OPTIONAL_MIXED_MODE_PRESENTATION')) {
+        if ($manifest.Contains($retired)) { throw "$Flavor still advertises the old car route ($retired)." }
+    }
     $signature = Invoke-CheckedTool $apkSigner @('verify', '--verbose', '--print-certs', $apk)
+    Invoke-CheckedTool $zipAlign @('-c', '-P', '16', '-v', '4', $apk) | Out-Null
     if ($signature -match '(?i)CN\s*=\s*Android Debug') { throw "$Flavor is signed with an Android debug certificate." }
     $certificates = [regex]::Matches($signature, '(?m)^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$')
     if ($certificates.Count -ne 1) { throw "$Flavor APK must have one verified release signer." }
@@ -133,9 +140,37 @@ function Test-ReleaseApk {
 $github = Test-ReleaseApk 'github' 'com.icy.lyrics.github' $true
 $play = Test-ReleaseApk 'play' 'com.icy.lyrics' $false
 if ($github.Certificate -ne $play.Certificate) { throw 'GitHub and Play APKs have different signing certificates.' }
+$releaseCertificate = '497773407858792FADD57EE16819DE6B34557E55019785AA3F2607F885A156F8'
+if ($play.Certificate -ne $releaseCertificate) { throw 'Unexpected signer: the established release signing identity must be preserved.' }
+
+$mappings = @{}
+foreach ($flavor in @('github', 'play')) {
+    $mapping = Join-Path $androidRoot "app/build/outputs/mapping/${flavor}Release/mapping.txt"
+    if (!(Test-Path -LiteralPath $mapping) -or (Get-Item -LiteralPath $mapping).Length -eq 0) {
+        throw "$flavor is missing its R8 mapping; an unoptimized release must not be packaged."
+    }
+    $renamed = @(Select-String -LiteralPath $mapping -Pattern '^([^ #].*) -> (.*):$' | Where-Object {
+        $_.Matches[0].Groups[1].Value -ne $_.Matches[0].Groups[2].Value
+    })
+    if ($renamed.Count -lt 100) { throw "$flavor does not contain the expected obfuscated classes." }
+    $mappings[$flavor] = $mapping
+}
 
 $bundle = Join-Path $androidRoot 'app/build/outputs/bundle/playRelease/app-play-release.aab'
 if (!(Test-Path -LiteralPath $bundle -PathType Leaf)) { throw 'Paired build did not produce a Play AAB.' }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$bundleArchive = [IO.Compression.ZipFile]::OpenRead($bundle)
+try {
+    $embeddedMap = $bundleArchive.GetEntry('BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map')
+    if (!$embeddedMap -or $embeddedMap.Length -eq 0) { throw 'Play AAB is missing its embedded R8 mapping for Play crash deobfuscation.' }
+    $mapStream = $embeddedMap.Open()
+    $mapHasher = [Security.Cryptography.SHA256]::Create()
+    try { $mapHash = ([BitConverter]::ToString($mapHasher.ComputeHash($mapStream))).Replace(':', '').Replace('-', '') }
+    finally { $mapHasher.Dispose(); $mapStream.Dispose() }
+    if ($mapHash -ne (Get-FileHash -LiteralPath $mappings['play'] -Algorithm SHA256).Hash) {
+        throw 'Play AAB embedded mapping does not match its exported R8 mapping.'
+    }
+} finally { $bundleArchive.Dispose() }
 $jarVerification = Invoke-CheckedTool $jarSigner @('-J-Duser.language=en', '-J-Duser.country=US', '-verify', $bundle)
 # Release upload keys are often self-signed; trust-chain warnings are not signature failures.
 if ($jarVerification -notmatch 'jar verified\.' -or $jarVerification -match '(?i)unsigned entries|jar is unsigned') {
@@ -149,10 +184,16 @@ if (!$bundleDigest.Success -or $bundleCertificate -match '(?i)CN\s*=\s*Android D
 }
 
 $prefix = "Icy-Lyrics-Android-v$versionName-build$versionCode"
+Invoke-CheckedTool 'python' @(
+    (Join-Path $PSScriptRoot 'verify-native-release.py'), $github.Path, $play.Path, $bundle,
+    '--report', (Join-Path $androidRoot 'app/build/reports/native-phone-release.json')
+) | Write-Output
 $artifacts = @(
     [pscustomobject]@{ Source = $github.Path; Name = "$prefix-GitHub.apk" },
     [pscustomobject]@{ Source = $play.Path; Name = "$prefix-Play.apk" },
-    [pscustomobject]@{ Source = $bundle; Name = "$prefix-Play.aab" }
+    [pscustomobject]@{ Source = $bundle; Name = "$prefix-Play.aab" },
+    [pscustomobject]@{ Source = $mappings['github']; Name = "$prefix-GitHub-mapping.txt" },
+    [pscustomobject]@{ Source = $mappings['play']; Name = "$prefix-Play-mapping.txt" }
 )
 $checksumLines = @()
 foreach ($artifact in $artifacts) {

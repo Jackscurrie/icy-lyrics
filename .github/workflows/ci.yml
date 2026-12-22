@@ -48,7 +48,7 @@ jobs:
 
   # Keep the job ID stable for workflow consumers; this now verifies BOTH channels.
   android-play:
-    name: Android phone releases (GitHub + Play)
+    name: Android releases (GitHub + Play + TV)
     if: github.event_name != 'workflow_dispatch' || inputs.font_backend_only != true
     runs-on: ubuntu-latest
     steps:
@@ -58,12 +58,44 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - name: Install the pinned native build toolchain
+        shell: bash
+        run: |
+          icy_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$icy_sdk"
+          icy_android="$icy_sdk/cmdline-tools/latest/bin/android"
+          if [[ -x "$icy_android" ]]; then
+            # Current command-line tools use slash-separated package IDs.
+            for icy_package in ndk/28.2.13676358 cmake/3.22.1; do
+              "$icy_android" --sdk="$icy_sdk" sdk --ignore-outdated-xmls install "$icy_package"
+            done
+          else
+            "$icy_sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$icy_sdk" \
+              "ndk;28.2.13676358" "cmake;3.22.1"
+          fi
+          test -f "$icy_sdk/ndk/28.2.13676358/source.properties"
+          test -x "$icy_sdk/cmake/3.22.1/bin/cmake"
       - name: Verify and build both phone channels together
         working-directory: android-v2
         run: >-
           ./gradlew --no-daemon
           :app:assemblePhoneReleasePair
-          :app:verifyTvDistributionBoundary
+          :app:assembleTvReleasePackage
+      - name: Test the pinned native dependency transform
+        working-directory: android-v2
+        run: |
+          ./gradlew -p buildSrc test --no-daemon
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+      - name: Verify packaged native toolchain and 16 KB alignment
+        working-directory: android-v2
+        run: >-
+          python3 scripts/verify-native-release.py
+          app/build/outputs/apk/play/release/app-play-release-unsigned.apk
+          app/build/outputs/apk/github/release/app-github-release-unsigned.apk
+          app/build/outputs/apk/tv/release/app-tv-release-unsigned.apk
+          app/build/outputs/bundle/playRelease/app-play-release.aab
+          app/build/outputs/bundle/tvRelease/app-tv-release.aab
+          --report app/build/reports/native-release.json
       - name: Upload paired build reports
         if: always()
         uses: actions/upload-artifact@v7
@@ -72,6 +104,10 @@ jobs:
           path: |
             android-v2/app/build/reports/
             android-v2/core/*/build/reports/
+            android-v2/buildSrc/build/reports/
+            android-v2/buildSrc/build/test-results/
+            android-v2/datastore-counter/build/reports/
+            android-v2/datastore-counter/build/outputs/androidTest-results/
           if-no-files-found: warn
 
   ios-sideload:

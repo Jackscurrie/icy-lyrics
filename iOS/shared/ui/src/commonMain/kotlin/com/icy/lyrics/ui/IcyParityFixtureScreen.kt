@@ -33,7 +33,7 @@ import androidx.compose.runtime.remember
       onSeek = {},
       onReload = {},
       onGlobalTimingOffset = {},
-      onBluetoothTimingOffset = {},
+      onBluetoothTimingOffset = { _, _ -> },
       onRememberBluetoothOffsets = {},
       onMixedMediaSide = {},
       onBackgroundStyle = {},

@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.graphics.Rect
 import android.provider.Settings
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -171,6 +172,62 @@ class LyricsOverlayServiceTest {
       saved.edit().clear().apply {
         original.forEach { (key, value) -> if (value is Boolean) putBoolean(key, value) }
       }.commit()
+    }
+  }
+
+  @Test fun draggedBubbleAndExpandedPanelStayInsideStableSystemBarAndCutoutBounds() {
+    val automation = instrumentation.uiAutomation
+    automation.serviceInfo = automation.serviceInfo.apply {
+      flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+    }
+    val saved = context.getSharedPreferences(OverlayPreferences.FILE, Context.MODE_PRIVATE)
+    val originalPreferences = saved.all.toMap()
+    val originalAppOp = Regex("SYSTEM_ALERT_WINDOW: (allow|deny|ignore|default|foreground)")
+      .find(shell("appops get ${context.packageName} SYSTEM_ALERT_WINDOW"))?.groupValues?.get(1) ?: "default"
+    shell("input keyevent KEYCODE_WAKEUP")
+    shell("wm dismiss-keyguard")
+    shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+    OverlayPreferences(context).use { it.setEnabled(false) }
+    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+      try {
+        val safe = Rect()
+        val screen = Rect()
+        scenario.onActivity { activity ->
+          val metrics = activity.windowManager.currentWindowMetrics
+          screen.set(metrics.bounds)
+          safe.set(metrics.bounds)
+          val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+          )
+          safe.inset(insets.left, insets.top, insets.right, insets.bottom)
+          assertTrue(LyricsOverlayService.start(activity))
+        }
+        assertTrue(waitUntil { node("Open floating Icy Lyrics") != null })
+        val initial = settledWindowBounds("Open floating Icy Lyrics")
+        shell("input swipe ${initial.centerX()} ${initial.centerY()} ${screen.left + 1} ${screen.top + 1} 600")
+        val topLeft = settledWindowBounds("Open floating Icy Lyrics")
+        assertTrue("Bubble must avoid top/left system bars and cutouts: $topLeft in $safe", safe.contains(topLeft))
+        assertEquals("Dragging to the edge reaches the safe left origin", safe.left, topLeft.left)
+        assertEquals("Dragging to the edge reaches the safe top origin", safe.top, topLeft.top)
+
+        shell("input swipe ${topLeft.centerX()} ${topLeft.centerY()} ${screen.right - 1} ${screen.bottom - 1} 600")
+        val bottomRight = settledWindowBounds("Open floating Icy Lyrics")
+        assertTrue("Bubble must avoid bottom/right system bars and cutouts: $bottomRight in $safe", safe.contains(bottomRight))
+        assertEquals(safe.right, bottomRight.right)
+        assertEquals(safe.bottom, bottomRight.bottom)
+
+        assertTrue(click("Open floating Icy Lyrics"))
+        assertTrue(waitUntil { node("Resize lyrics window height") != null })
+        val panel = settledWindowBounds("Resize lyrics window height")
+        assertTrue("Expanded lyrics and resize handle must remain in safe bounds: $panel in $safe", safe.contains(panel))
+      } finally {
+        LyricsOverlayService.stop(context)
+        assertTrue(waitUntil { node("Open floating Icy Lyrics") == null && node("Resize lyrics window height") == null })
+        shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW $originalAppOp")
+        saved.edit().clear().apply {
+          originalPreferences.forEach { (key, value) -> if (value is Boolean) putBoolean(key, value) }
+        }.commit()
+      }
     }
   }
 

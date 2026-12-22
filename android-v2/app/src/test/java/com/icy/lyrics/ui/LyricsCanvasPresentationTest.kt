@@ -68,6 +68,21 @@ class LyricsCanvasPresentationTest {
   }
 
   @Test
+  fun `focus zoom preserves both edge gutters without rewrapping the line`() {
+    for (viewport in listOf(540, 800, 1280, 1510, 1920)) {
+      val available = (viewport * (1f - 2 * FOCUS_HORIZONTAL_INSET_FRACTION)).toInt()
+      assertEquals(1.18f, focusScaleForWidth(1.18f, available / 2, available), 0f)
+      assertEquals(0.78f, focusScaleForWidth(0.78f, available, available), 0f)
+      assertEquals(1f, focusScaleForWidth(1.18f, available, available), 0f)
+      val longLine = (available * 0.92).toInt()
+      val scale = focusScaleForWidth(1.18f, longLine, available)
+      assertTrue(scale > 1f)
+      assertEquals(available.toFloat(), scale * longLine, 0.001f)
+    }
+    assertEquals(1.18f, focusScaleForWidth(1.18f, 0, 100), 0f)
+  }
+
+  @Test
   fun `wrapped focus rows stay separated and background starts below its lead`() {
     val metrics = listOf(
       FocusLineLayoutMetric(0, 0, LyricSceneLineKind.VOCAL, desiredCenterY = 90f, visualHeight = 72f),

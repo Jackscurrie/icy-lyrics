@@ -51,6 +51,50 @@ Authorization requests only `user-read-currently-playing` and uses Code + PKCE, 
 
 ## Build
 
+### Android 1.3.3 / TV 1.2.4 release hardening
+
+Phone releases use `phone-release.properties` (1.3.3, code 16). TV uses
+`tv-release.properties` (1.2.4, code 13). Play phones and TV share a package ID,
+so their uploaded version codes must be distinct and greater than previous uploads.
+
+Release builds enable R8 optimization, obfuscation, and resource shrinking.
+The GitHub car activity calls the shared renderer directly. Packaging retains
+each release's mapping file. AABs also embed the mapping for
+Play crash reports. Do not disable shrinking to work around a failing release test.
+
+The DataStore 1.2.0 native counter is rebuilt from pinned, unmodified AndroidX
+sources with NDK **28.2.13676358** and CMake **3.22.1**. Install these SDK packages
+before building. Its official Kotlin API and persistence format are unchanged.
+The hash-verified dependency transform removes only the four obsolete native
+counter files, then `:datastore-counter` supplies all four rebuilt ABIs. See
+[`datastore-counter/UPSTREAM.md`](datastore-counter/UPSTREAM.md) for provenance,
+licenses, and the future dependency-upgrade procedure.
+
+After device testing, package the phone pair and TV respectively:
+
+```powershell
+.\scripts\package-phone-release.ps1
+.\scripts\package-tv-release.ps1
+```
+
+Both scripts require Python 3 for native-code verification and preserve existing
+artifacts and signing identities. Nothing is uploaded.
+Run `python scripts/verify-native-release.py <apk-or-aab> ...` to inspect the actual
+packaged native code, not just ZIP alignment.
+
+App-internal instrumentation uses the debug variants, including
+`ReleasePersistenceDeviceTest`: it exercises real Room/DataStore storage, creator
+serialization, and the rebuilt native counter, but is not evidence that an optimized
+APK works. R8 may inline or remove internal symbols that those tests reference.
+
+Test the signed, non-debuggable release APKs separately with the independent
+`:release-smoke` module on isolated emulators. That self-instrumenting UIAutomator
+harness interacts with the installed app externally; it does not require test-only
+activities, reflection keep rules, or shared test-runner classes inside the release.
+Keep the release APK's optimization, signing identity, and debuggable setting
+unchanged during these checks. Validate phone and TV on their supported API levels,
+including a 16 KB page-size device/emulator for the native-code checks.
+
 The Android phone app has two public release channels built from the same source and the same version name/code:
 
 - **GitHub release** (`github`, `com.icy.lyrics.github`): every shared phone feature, plus Android Auto. The `:android-auto` module and its projected-display integration are included only here.
@@ -87,7 +131,71 @@ The former `personal` flavor is now the GitHub release. Its Android Auto source 
 
 Existing Play installs keep their package identity. The previous personal test APKs were debug-signed under `com.icy.lyrics.personal`; changing to a release signing key or a different package is not an in-place data migration. Keep that test installation until its TTML files and important creator work have been exported and transferred. Do not uninstall it just to try the GitHub release.
 
-The GitHub release remains subject to Android Auto platform restrictions: the custom four-mode renderer is a parked display, while driving uses the host-controlled media interface. Public availability does not unlock unrestricted driving layouts or remove head-unit compatibility requirements.
+### Phone settings
+
+Tap a tile in **Settings** to open a category. Scroll the tabs across the top to switch categories. Back returns to the grid, then to the player. The first-run overlay banner opens **Overlay** directly.
+
+**Timing** includes live adjustments and Bluetooth profiles. **Display** changes the player, while **Overlay** controls the floating window separately. Manage providers in **Sources**, import saved files in **Library**, and open the lyric editor in **Creator**. **Diagnostics** contains logging and reports. **About** contains privacy, credits and licenses.
+
+### Using Android Auto on the GitHub edition
+
+1. Install the signed GitHub APK on a phone running Android 15 or newer. Open Icy Lyrics and grant notification access. In **Settings**, check that the edition says **GitHub**, then open **Android Auto**.
+2. Tap **Preview car screen** to try the actual car layout on the phone. With no active track it uses a local, timed example. With Spotify playing, it controls the live session.
+3. While parked, connect to Android Auto and open **Icy Lyrics** from the full app grid. With no active song, select **Try sample lyrics** to check the display without a Spotify session. Back closes the sample. Live playback replaces it automatically.
+4. Tap either edge to switch between artwork, artwork with titles, the mixed player and fullscreen lyrics. Tap a timed line or drag the wave to seek. Tap the center in the artwork modes to show playback controls. The car display menu can swap the mixed layout, change the background or reload lyrics without navigating the phone away from its current screen.
+5. The car remembers the last view, media side and background across receivers. To follow the phone defaults again, tap the gear outside the mixed view and select **Reset car layout**. Changing the phone preview or passenger view leaves the car layout alone.
+
+The GitHub APK exposes one `CAR_LAUNCHER` activity with its own task. It shares the phone's playback session, lyrics cache and timing settings. Spotify remains the audio player. Android Auto can retain the previous media shortcut for the duration of a connection when upgrading from 1.3.1 or earlier.
+
+#### Separate delays for each car
+
+1. On the phone, open **Settings → Timing → Car timing → Manage cars → Add car**. Give each car a name.
+2. For automatic selection, allow **Nearby devices** and choose the paired stereo or hands-free device. You can also save a **Manual only** profile without this permission.
+3. Tap **Save car → Adjust timing**. Play a song and use the slider or the 10 ms arrows. Each car starts with global timing and remembers its own changes independently of regular Bluetooth playback.
+4. When Android Auto connects, Icy selects a car if exactly one linked device is connected. If there is no clear match, ordinary timing continues until you choose **Use this trip** on the phone or select the car from the parked display's gear menu outside the mixed view. **Automatic** clears a manual choice. Disconnecting restores ordinary timing.
+
+The car name, timing and optional hashed device identifier stay on the phone. A manual selection lasts for the current connected playback session. Restarting the app may require selecting a manual profile again.
+
+#### If the car says Icy Lyrics is unavailable
+
+1. Disconnect Android Auto completely. Open the GitHub app on the phone and make sure Android hasn't paused it. Reconnect while parked and select **Icy Lyrics** from the full grid. This refreshes the old shortcut without clearing the app's data.
+2. On the phone, open **Settings → Android Auto → Missing in car?**. Use **Reset launch check** if a previous result is visible, leave the car app and reopen it from the grid. **Copy car check** copies the app and host versions, connection status, age of the last launch, window size, frame status and time until the screen stopped. It also works when the host never opened Icy. The check stays on the phone and ignores the phone preview. A submitted frame confirms rendering on the phone's car display surface. It cannot confirm what the receiver showed. A stop can indicate switching apps, disconnecting or leaving Park.
+3. If no launch appears, check **Open Android Auto settings → Customize launcher** and the [sideloaded app setting](https://developer.android.com/training/cars/testing#unknown-sources). If available, compare another parked app such as GameSnacks. If both are greyed out while parked, check the vehicle's parking indication.
+
+Android Auto controls [parked app availability](https://developer.android.com/training/cars/parked/auto). Its published parked category is games. The GitHub integration is experimental and a host may hide or suspend it, particularly when the vehicle reports motion. Neither using a sideloaded APK nor enabling [developer settings](https://developer.android.com/training/cars/testing) guarantees that a particular head unit will show it.
+
+The GitHub instrumentation suite covers the player and Android media controls. On a disposable emulator with a secondary display, pass `-e icyCarTestDisplay <display-id>` to the instrumentation runner to exercise both activities at once. A secondary display checks layout and session sharing. Validate real launcher visibility and connection behavior separately on [Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu) or a compatible car.
+
+#### Passenger display (GitHub car test)
+
+Use two Android 13+ phones or tablets with the same GitHub build. Keep the second screen with the passenger and out of the driver's view. Set up before driving.
+
+1. Pair the devices in Android Bluetooth settings. No audio pairing, contacts, location permission or device discovery inside Icy Lyrics is needed.
+2. On the phone playing Spotify, open **Settings → Android Auto → Open passenger display** or long-press the launcher icon and choose **Passenger display**. Select **Share from this phone**. To try the feature without notification access or music, choose **Share a sample song**.
+3. Allow Nearby devices and the sharing notification. For live music the optional playback control switch starts off. Enabling it lets the passenger play, pause, seek or skip for this session only. Choose the passenger device from the paired list.
+4. On the passenger device long-press the Icy Lyrics launcher icon, choose **Passenger display → Join as passenger**, grant Nearby devices and choose the sharing phone. No Spotify login or notification access is needed here. Compare the codes and confirm on both screens within 90 seconds.
+5. Turn the passenger device sideways for all four car layouts. Tap either edge to switch views. The sharing phone can return to Spotify. With the sample active, choose **Try sample lyrics** on the parked receiver to compare the two screens. Live playback always takes precedence on the receiver.
+6. Stop from the sharing notification or Icy settings. Leaving the viewer also ends the session. Pairing persists in Android, but Icy does not automatically reconnect.
+
+The passenger link uses a secure Bluetooth Classic RFCOMM socket with the selected paired peer. It sends song titles, artists, covers, lyric text and timings and the effective playback offset. It does not stream audio or transmit notification extras, track IDs, account tokens or file paths. The passenger renderer keeps the song in memory and makes no lyrics requests. The sharing phone uses the same session as the phone, overlay and parked display. When a connection drops, start sharing again and rejoin. No new media browser or driving launcher is registered.
+
+#### Windows phone and Desktop Head Unit check
+
+Connect an unlocked phone with USB debugging authorized. From `android-v2`, run the first command to inspect the installed GitHub app, Android Auto version, launcher, media browser and notification access. Use `-Serial <device-id>` when multiple devices are connected.
+
+```powershell
+.\scripts\test-android-auto.ps1
+```
+
+Use `./scripts/test-android-auto.ps1 -CheckLaunch` soon after trying the car icon. It checks for duplicate car entries, a paused installation, cached media errors, observed host requests and display events. It prints a short summary without saving raw logs. History may be incomplete or include previous connections. Android Auto can reuse a display without a new launch request, or create a display for a system error dialog. Check the in-app result as well.
+
+To test projection, install **Android Auto Desktop Head Unit Emulator** in Android Studio SDK Tools. On the phone, open Android Auto's developer menu and choose **Start head unit server**. Then run the following command and accept any first-run prompts on the phone.
+
+```powershell
+.\scripts\test-android-auto.ps1 -StartDhu
+```
+
+The script uses the SDK's 800 × 480 touchscreen configuration and a temporary ADB forward to the phone's port 5277. It removes its own forward when the head unit exits. It does not install an APK, grant permissions or change the phone's driving state.
 
 ## First run
 
@@ -97,6 +205,15 @@ The GitHub release remains subject to Android Auto platform restrictions: the cu
 4. To save TTML, play its matching song, choose **Import TTML**, and select the file. Imports always persist across normal app/device restarts.
 
 Installing v2 over the old prototype deliberately performs a fresh start: the legacy `lyrics_store` and `spotify_auth` preferences are cleared and never migrated. Only ordinary app settings participate in Android backup; TTML, cached network lyrics, diagnostics, and credentials do not.
+
+## Adjust lyric timing on a phone
+
+1. Play a song with synced lyrics. In **Settings → Timing**, enable **Remember Bluetooth devices** and choose **Allow Bluetooth devices** if prompted.
+2. Check the output name, then tap **Adjust timing**. If two paired devices have the same name, a short identifier distinguishes them.
+3. Drag the slider while watching the lyrics, or tap **−10** to show them 10 ms earlier and **+10** to show them 10 ms later. Releasing the slider or tapping an arrow saves the value. The song keeps its playback position.
+4. Tap **Done** or press Back to close the controls. Switching outputs while the panel is open loads the new output's timing.
+
+Each device starts with global timing. Its saved delay replaces the global value. **Use global timing** removes only that device's override. Turning **Remember Bluetooth devices** off keeps your saved delays and uses global timing until you turn it back on. The phone speaker, wired audio and unidentified outputs use global timing.
 
 ## Project layout
 

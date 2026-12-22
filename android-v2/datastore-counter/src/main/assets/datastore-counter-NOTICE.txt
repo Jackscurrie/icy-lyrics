@@ -1,0 +1,10 @@
+AndroidX DataStore shared counter
+Copyright (C) 2022 The Android Open Source Project
+Licensed under the Apache License, Version 2.0.
+
+Icy Lyrics rebuilds the unmodified DataStore 1.2.0 native counter with Android
+NDK r28c and explicit 16 KB page-size linker options. Source commit:
+9c556fd714d249b153cbe3ddce61e9eb43f77ffc
+https://android.googlesource.com/platform/frameworks/support/+/9c556fd714d249b153cbe3ddce61e9eb43f77ffc/datastore/datastore-core/src/androidMain/cpp/
+
+The corresponding license is in datastore-counter-LICENSE.txt.

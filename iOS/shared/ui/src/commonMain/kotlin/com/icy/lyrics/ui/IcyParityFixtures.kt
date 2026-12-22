@@ -8,6 +8,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import com.icy.lyrics.core.lyrics.model.*
 import com.icy.lyrics.media.NowPlayingSnapshot
+import com.icy.lyrics.core.platform.timing.BluetoothIdentityKind
+import com.icy.lyrics.core.platform.timing.BluetoothRoute
 
 /** Original, offline-only data shared by Android and iOS screenshot tests. */
 object IcyParityFixtures {
@@ -45,7 +47,8 @@ object IcyParityFixtures {
       "background-disabled" -> base.copy(settings = base.settings.copy(backgroundEnabled = false))
       "reduced-motion" -> base.copy(settings = base.settings.copy(backgroundStyle = BackgroundStyle.ANIMATED))
       "settings" -> base.copy(destination = AppDestination.SETTINGS, settings = base.settings.copy(
-        activeBluetoothDeviceName = "Icy Headphones", activeBluetoothDeviceId = "fixture-device", activeBluetoothTimingOffsetMs = 120))
+        activeBluetoothDevice = BluetoothRoute("fixture-device", "Icy Headphones", 8, BluetoothIdentityKind.ADDRESS_HASH),
+        activeBluetoothTimingOffsetMs = 120))
       "library", "library-empty" -> base.copy(destination = AppDestination.LIBRARY,
         library = if (id == "library-empty") emptyList() else listOf(
           SavedLyricsUi("fixture:1", "Glass & Northern Lights", "Icy Fixture Ensemble", 1788436800000L),

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+  <application>
+    <activity android:name=".MainActivity">
+      <meta-data android:name="android.app.shortcuts" android:resource="@xml/car_shortcuts" />
+    </activity>
+    <!-- Opens an inert chooser on the handset. Never takes a device or action from an intent. -->
+    <activity
+      android:name=".androidauto.passenger.PassengerActivity"
+      android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+      android:canDisplayOnRemoteDevices="false"
+      android:exported="true"
+      android:launchMode="singleTask"
+      android:taskAffinity="${applicationId}.passenger"
+      android:label="@string/car_passenger_display" />
+    <service
+      android:name=".androidauto.passenger.PassengerShareService"
+      android:exported="false"
+      android:foregroundServiceType="connectedDevice" />
+  </application>
+</manifest>

@@ -11,6 +11,8 @@ import com.icy.lyrics.core.platform.settings.MixedSide
 import com.icy.lyrics.core.platform.settings.SourceSelectionMode
 import com.icy.lyrics.core.platform.storage.StoredLocalTtml
 import com.icy.lyrics.core.platform.storage.TrackKeys
+import com.icy.lyrics.core.platform.timing.BluetoothRoute
+import com.icy.lyrics.core.platform.timing.EffectiveTimingOffset
 import com.icy.lyrics.media.NowPlayingSnapshot
 import com.icy.lyrics.ui.*
 import com.icy.lyrics.lyricsQueueRetryDelayMs
@@ -35,21 +37,19 @@ interface PlaybackGateway {
   fun seekTo(positionMs: Long)
 }
 
-data class MobileDeviceTiming(val key: String?, val name: String?, val offsetMs: Int?)
-
 /** The native shell supplies I/O; both applications use this same presentation state machine. */
 interface MobileBackend {
   val settings: Flow<StoredSettings>
   val library: Flow<List<StoredLocalTtml>>
   val diagnosticEvents: Flow<List<DiagnosticEvent>>
-  val deviceTiming: Flow<MobileDeviceTiming> get() = emptyFlow()
+  val deviceTiming: Flow<EffectiveTimingOffset> get() = emptyFlow()
   suspend fun currentSettings(): StoredSettings
   suspend fun updateSettings(value: StoredSettings)
   suspend fun resolve(track: TrackIdentity, allowCached: Boolean, requestId: Long): LyricsResolution
   suspend fun importTtml(track: TrackIdentity, text: String, sourceUri: String?)
   suspend fun deleteSavedLyrics(trackKey: String): Boolean
   suspend fun clearDiagnostics()
-  suspend fun setDeviceTiming(value: Int?) { error("No Bluetooth media device is active.") }
+  suspend fun setDeviceTiming(route: BluetoothRoute, value: Int?) { error("No Bluetooth media device is active.") }
 }
 
 class MobileController(
@@ -84,7 +84,8 @@ class MobileController(
       }
     }
     scope.launch { backend.deviceTiming.collect { timing -> mutableState.update { current -> current.copy(settings = current.settings.copy(
-      activeBluetoothDeviceId = timing.key, activeBluetoothDeviceName = timing.name, activeBluetoothTimingOffsetMs = timing.offsetMs,
+      activeBluetoothDevice = timing.route,
+      activeBluetoothTimingOffsetMs = timing.offsetMs.takeIf { timing.route != null && timing.usingRememberedDeviceOffset },
     )) } } }
     scope.launch { backend.library.collect { values -> mutableState.update { it.copy(library = values.map { item ->
       SavedLyricsUi(item.trackKey, item.title.ifBlank { item.trackKey }, item.artists.joinToString(", ").ifBlank { "Unknown artist" }, item.updatedAtEpochMs)
@@ -117,7 +118,11 @@ class MobileController(
   fun seekTo(value: Long) = playback.seekTo(value.coerceAtLeast(0))
   fun reloadLyrics() = load(state.value.nowPlaying?.identity, force = true)
   fun setGlobalTimingOffset(value: Int) = edit { copy(globalTimingOffsetMs = value.timingStep()) }
-  fun setBluetoothTimingOffset(value: Int?) = launchAction { backend.setDeviceTiming(value?.timingStep()) }
+  // Bind the write to the output the user actually saw. A delayed write or reset
+  // must never re-query Android and accidentally change the next device.
+  fun setBluetoothTimingOffset(route: BluetoothRoute, value: Int?) = launchAction {
+    settingsMutex.withLock { backend.setDeviceTiming(route, value?.timingStep()) }
+  }
   fun setRememberBluetoothOffsets(value: Boolean) = edit { copy(rememberBluetoothTiming = value) }
   fun setMixedMediaSide(value: MixedMediaSide) = edit { copy(mixedSide = if (value == MixedMediaSide.LEFT) MixedSide.LEFT else MixedSide.RIGHT) }
   fun setBackgroundStyle(value: BackgroundStyle) = edit { copy(backgroundStyle = if (value == BackgroundStyle.ANIMATED) StoredBackground.ANIMATED else StoredBackground.STATIC_BLURRED) }

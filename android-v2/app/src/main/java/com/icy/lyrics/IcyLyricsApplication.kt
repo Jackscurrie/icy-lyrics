@@ -27,8 +27,8 @@ class IcyLyricsApplication : Application() {
 }
 
 class AppContainer(context: Context) {
-  // The phone activity and its opt-in floating window share one resolver/clock.
-  // Opening or collapsing the overlay must not create another lyrics request.
+  // Activities and the floating window share one playback clock and resolver.
+  // Opening a second display must not create a second lyrics request.
   private val phoneSession = PhoneSession(context.applicationContext as Application)
   val phoneViewModel get() = phoneSession.viewModel
   fun acquirePhoneSession() = phoneSession.acquire()

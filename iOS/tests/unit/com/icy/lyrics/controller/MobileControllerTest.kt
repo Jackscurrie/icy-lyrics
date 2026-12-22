@@ -14,6 +14,9 @@ import com.icy.lyrics.core.lyrics.provider.ProviderAttemptOutcome
 import com.icy.lyrics.core.platform.diagnostics.DiagnosticEvent
 import com.icy.lyrics.core.platform.settings.AppSettings
 import com.icy.lyrics.core.platform.storage.StoredLocalTtml
+import com.icy.lyrics.core.platform.timing.BluetoothIdentityKind
+import com.icy.lyrics.core.platform.timing.BluetoothRoute
+import com.icy.lyrics.core.platform.timing.EffectiveTimingOffset
 import com.icy.lyrics.media.NowPlayingSnapshot
 import com.icy.lyrics.ui.LyricsUiStatus
 import kotlinx.coroutines.CompletableDeferred
@@ -285,7 +288,7 @@ class MobileControllerTest {
   fun concurrentSettingsEditsPreserveSavedSettingsAndTheActiveDeviceTiming() = runTest {
     val backend = FakeBackend(AppSettings(rememberLocalTtml = false, spicyTokenSharingConsent = true))
     backend.settingsWriteDelayMs = 20L
-    backend.deviceTiming.value = MobileDeviceTiming("bt:route:headphones", "Headphones", 340)
+    backend.deviceTiming.value = EffectiveTimingOffset(340, headphones, true)
     val h = Harness(backgroundScope, backend)
     runCurrent()
     h.controller.setGlobalTimingOffset(126)
@@ -302,8 +305,7 @@ class MobileControllerTest {
     assertFalse(saved.rememberLocalTtml)
     assertTrue(saved.spicyTokenSharingConsent)
     val visible = h.controller.state.value.settings
-    assertEquals("bt:route:headphones", visible.activeBluetoothDeviceId)
-    assertEquals("Headphones", visible.activeBluetoothDeviceName)
+    assertEquals(headphones, visible.activeBluetoothDevice)
     assertEquals(340, visible.activeBluetoothTimingOffsetMs)
     assertEquals(340, visible.effectiveTimingOffsetMs)
     assertEquals(130, visible.globalTimingOffsetMs)
@@ -315,15 +317,36 @@ class MobileControllerTest {
     val h = Harness(backgroundScope)
     runCurrent()
     h.controller.setGlobalTimingOffset(99_999)
-    h.controller.setBluetoothTimingOffset(-126)
+    h.controller.setBluetoothTimingOffset(headphones, -126)
     runCurrent()
     assertEquals(5_000, h.backend.settings.value.globalTimingOffsetMs)
     assertEquals(listOf<Int?>(-130), h.backend.deviceWrites)
-    h.controller.setBluetoothTimingOffset(null)
+    h.controller.setBluetoothTimingOffset(headphones, null)
     h.controller.setGlobalTimingOffset(-99_999)
     runCurrent()
     assertEquals(-5_000, h.backend.settings.value.globalTimingOffsetMs)
     assertEquals(listOf(-130, null), h.backend.deviceWrites)
+  }
+
+  @Test
+  fun queuedDeviceEditsAndResetStayWithTheOriginalOutputWhenItChanges() = runTest {
+    val h = Harness(backgroundScope)
+    val speaker = headphones.copy(deviceKey = "bt:route:speaker", displayName = "Speaker")
+    h.backend.deviceTiming.value = EffectiveTimingOffset(10, headphones, true)
+    h.backend.settingsWriteDelayMs = 30
+    runCurrent()
+    h.controller.setBluetoothTimingOffset(headphones, 120)
+    h.controller.setBluetoothTimingOffset(headphones, 130)
+    h.controller.setBluetoothTimingOffset(headphones, null)
+    h.backend.deviceTiming.value = EffectiveTimingOffset(0, speaker, false)
+    runCurrent()
+    assertEquals(speaker, h.controller.state.value.settings.activeBluetoothDevice)
+    assertNull(h.controller.state.value.settings.activeBluetoothTimingOffsetMs)
+    h.controller.setBluetoothTimingOffset(speaker, -80)
+    advanceTimeBy(130)
+    assertEquals(listOf(headphones, headphones, headphones, speaker), h.backend.deviceRoutes)
+    assertEquals(listOf(120, 130, null, -80), h.backend.deviceWrites)
+    assertEquals(0, h.backend.settingsWrites.size)
   }
 
   private class Harness(scope: CoroutineScope, val backend: FakeBackend = FakeBackend()) {
@@ -338,11 +361,12 @@ class MobileControllerTest {
     override val settings = MutableStateFlow(initial)
     override val library = MutableStateFlow(emptyList<StoredLocalTtml>())
     override val diagnosticEvents = MutableStateFlow(emptyList<DiagnosticEvent>())
-    override val deviceTiming = MutableStateFlow(MobileDeviceTiming(null, null, null))
+    override val deviceTiming = MutableStateFlow(EffectiveTimingOffset(0, null, false))
     val requests = mutableListOf<ResolveRequest>()
     val imports = mutableListOf<ImportRequest>()
     val settingsWrites = mutableListOf<AppSettings>()
     val deviceWrites = mutableListOf<Int?>()
+    val deviceRoutes = mutableListOf<BluetoothRoute>()
     var settingsWriteDelayMs = 0L
     var resolve: suspend (ResolveRequest) -> LyricsResolution = { found(it.track) }
     var import: suspend (ImportRequest) -> Unit = {}
@@ -364,7 +388,11 @@ class MobileControllerTest {
     }
     override suspend fun deleteSavedLyrics(trackKey: String) = false
     override suspend fun clearDiagnostics() = Unit
-    override suspend fun setDeviceTiming(value: Int?) { deviceWrites += value }
+    override suspend fun setDeviceTiming(route: BluetoothRoute, value: Int?) {
+      delay(settingsWriteDelayMs)
+      deviceRoutes += route
+      deviceWrites += value
+    }
   }
 
   private class FakePlayback : PlaybackGateway {
@@ -376,6 +404,7 @@ class MobileControllerTest {
   }
 
   private companion object {
+    val headphones = BluetoothRoute("bt:route:headphones", "Headphones", 8, BluetoothIdentityKind.PLATFORM_ROUTE_UID)
     fun ready(controller: MobileController): LyricsDocument = assertIs<LyricsUiStatus.Ready>(controller.state.value.lyrics).document
 
     fun snapshot(title: String, localSuffix: String = "123") = NowPlayingSnapshot(

@@ -6,7 +6,6 @@ import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Document
@@ -68,33 +67,23 @@ class PhoneDistributionContractTest {
   }
 
   @Test
-  fun androidAutoModuleOwnsTheParkedLauncherAndDrivingMediaService() {
+  fun githubOffersOnlyTheDedicatedFullScreenCarActivity() {
     val moduleDirectory = File(appDirectory.parentFile, "android-auto")
     val manifest = manifest(File(moduleDirectory, "src/main/AndroidManifest.xml"))
-    val metadata = manifest.getElementsByTagName("meta-data").elements()
-      .associateBy { it.androidAttribute("name") }
-    assertNotNull(metadata["com.google.android.gms.car.application"])
-    assertEquals(
-      "com.icy.lyrics.androidauto.AndroidAutoMixedModePresentation",
-      metadata.getValue("com.icy.lyrics.OPTIONAL_MIXED_MODE_PRESENTATION")
-        .androidAttribute("value"),
-    )
-    val parkedActivity = manifest.getElementsByTagName("activity").elements()
-      .single { it.androidAttribute("name") == "com.icy.lyrics.MainActivity" }
-    assertTrue(parkedActivity.getElementsByTagName("category").elements().any {
-      it.androidAttribute("name") == "android.intent.category.CAR_LAUNCHER"
+    val activity = manifest.getElementsByTagName("activity").elements().single()
+    assertEquals("com.icy.lyrics.androidauto.IcyLyricsCarActivity", activity.androidAttribute("name"))
+    assertEquals("true", activity.androidAttribute("exported"))
+    assertEquals("true", activity.androidAttribute("canDisplayOnRemoteDevices"))
+    assertEquals("true", activity.androidAttribute("resizeableActivity"))
+    assertEquals("\${applicationId}.car", activity.androidAttribute("taskAffinity"))
+    assertEquals("android.intent.action.MAIN",
+      activity.getElementsByTagName("action").elements().single().androidAttribute("name"))
+    assertEquals(setOf("android.intent.category.CAR_LAUNCHER", "android.intent.category.DEFAULT"),
+      activity.getElementsByTagName("category").elements().map { it.androidAttribute("name") }.toSet())
+    assertEquals(0, manifest.getElementsByTagName("service").length)
+    assertFalse(manifest.getElementsByTagName("meta-data").elements().any {
+      it.androidAttribute("name") == "com.google.android.gms.car.application"
     })
-    val drivingService = manifest.getElementsByTagName("service").elements()
-      .single { it.androidAttribute("name") == "com.icy.lyrics.androidauto.IcyLyricsCarMediaService" }
-    assertEquals("true", drivingService.androidAttribute("exported"))
-    assertTrue(drivingService.getElementsByTagName("action").elements().any {
-      it.androidAttribute("name") == "android.media.browse.MediaBrowserService"
-    })
-    val automotiveDescription = manifest(File(moduleDirectory, "src/main/res/xml/automotive_app_desc.xml"))
-    assertEquals(
-      listOf("media"),
-      automotiveDescription.getElementsByTagName("uses").elements().map { it.getAttribute("name") },
-    )
   }
 
   @Test
@@ -111,6 +100,25 @@ class PhoneDistributionContractTest {
         BuildConfig.APPLICATION_ID,
       )
     }
+    if (BuildConfig.FLAVOR == "tv") {
+      val release = Properties().apply {
+        File(appDirectory.parentFile, "tv-release.properties").inputStream().use(::load)
+      }
+      assertEquals(release.getProperty("versionName"), BuildConfig.VERSION_NAME)
+      assertEquals(release.getProperty("versionCode").toInt(), BuildConfig.VERSION_CODE)
+    }
+  }
+
+  @Test
+  fun phoneAndTvAllocateDistinctCodesAboveExistingUploads() {
+    fun code(name: String) = Properties().apply {
+      File(appDirectory.parentFile, name).inputStream().use(::load)
+    }.getProperty("versionCode").toInt()
+    val phone = code("phone-release.properties")
+    val tv = code("tv-release.properties")
+    assertTrue(phone > 11)
+    assertTrue(tv > 11)
+    assertTrue("TV and Play phones share an application ID and cannot reuse codes", phone != tv)
   }
 
   private fun manifest(file: File): Document = DocumentBuilderFactory.newInstance().apply {

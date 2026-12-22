@@ -2,6 +2,7 @@ plugins {
   id("com.android.library")
   id("org.jetbrains.kotlin.plugin.serialization")
   id("com.google.devtools.ksp")
+  id("icy.datastore-native")
 }
 
 android {
@@ -35,6 +36,8 @@ dependencies {
   implementation("androidx.core:core-ktx:1.17.0")
   implementation("androidx.browser:browser:1.9.0")
   implementation("androidx.datastore:datastore-preferences:1.2.0")
+  // Same upstream JNI/API, rebuilt with NDK r28c instead of the AAR's r20 binary.
+  implementation(project(":datastore-counter"))
   implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")
   implementation("androidx.room:room-runtime:2.8.3")
   implementation("androidx.room:room-ktx:2.8.3")

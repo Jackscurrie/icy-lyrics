@@ -3,9 +3,11 @@ package com.icy.lyrics.overlay
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -15,7 +17,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.icy.lyrics.MainActivity
 import com.icy.lyrics.core.lyrics.model.LyricToken
 import com.icy.lyrics.core.lyrics.model.SyllableLyricLine
 import com.icy.lyrics.core.lyrics.model.SyllableLyrics
@@ -43,7 +46,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LyricsOverlayRendererTest {
-  @get:Rule val compose = createComposeRule()
+  @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
   @Test fun timedLyricsRenderWithAndWithoutOverlayArtworkAndTitles() {
     // Lyrics and animated artwork intentionally maintain a frame loop even with a paused song.
@@ -69,7 +72,7 @@ class LyricsOverlayRendererTest {
         line(7_000, "Next words wait their turn"),
       ))))
     val options = mutableStateOf(OverlayOptions())
-    compose.setContent {
+    setFixtureContent {
       val androidPlatform = rememberAndroidIcyUiPlatform()
       val fixturePlatform = remember(androidPlatform) {
         object : IcyUiPlatform by androidPlatform {
@@ -98,7 +101,7 @@ class LyricsOverlayRendererTest {
     val deltas = mutableListOf<Float>()
     var moves = 0
     var seeks = 0
-    compose.setContent {
+    setFixtureContent {
       val androidPlatform = rememberAndroidIcyUiPlatform()
       val fixturePlatform = remember(androidPlatform) {
         object : IcyUiPlatform by androidPlatform {
@@ -144,6 +147,12 @@ class LyricsOverlayRendererTest {
       assertTrue(actions.single { it.label == "Decrease window height" }.action())
       assertTrue(deltas.single() < 0f)
     }
+  }
+
+  private fun setFixtureContent(content: @Composable () -> Unit) {
+    // Reuse the real, exported app Activity: optimized release APKs intentionally
+    // do not include the debug-only ui-test-manifest ComponentActivity.
+    compose.activityRule.scenario.onActivity { activity -> activity.setContent(content = content) }
   }
 
   private fun settle() {

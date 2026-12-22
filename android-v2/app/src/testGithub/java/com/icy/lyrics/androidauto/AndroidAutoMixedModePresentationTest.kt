@@ -1,6 +1,7 @@
 package com.icy.lyrics.androidauto
 
 import androidx.compose.ui.unit.dp
+import com.icy.lyrics.ui.MixedMediaSide
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -19,6 +20,31 @@ class AndroidAutoMixedModePresentationTest {
     assertEquals(384.dp, layout.timelineStart + layout.timelineWidth)
     assertEquals(384.dp, layout.mediaWidth)
     assertEquals(76.dp, layout.timelineBlockHeight)
+  }
+
+  @Test
+  fun rightSideMirrorsTheOuterGapAndStopsAtTheLyrics() {
+    val layout = androidAutoMixedPaneGeometry(800.dp, 480.dp, 416.dp, MixedMediaSide.RIGHT)
+    assertEquals(416.dp, layout.mediaStart)
+    assertEquals(384.dp, layout.mediaWidth)
+    assertEquals(416.dp, layout.timelineStart)
+    assertEquals(788.dp, layout.timelineStart + layout.timelineWidth)
+  }
+
+  @Test
+  fun evenResizingAndNarrowBoundsKeepTheTransportInsideItsPane() {
+    for (width in listOf(0, 8, 80, 500, 800, 1280, 1920)) {
+      for (side in MixedMediaSide.entries) {
+        for (edge in listOf(-15, 0, width / 2, width, width + 15)) {
+          val geometry = androidAutoMixedPaneGeometry(width.dp, 400.dp, edge.dp, side)
+          assertTrue(geometry.mediaStart >= 0.dp)
+          assertTrue(geometry.mediaStart + geometry.mediaWidth <= width.dp)
+          assertTrue(geometry.timelineStart >= geometry.mediaStart)
+          assertTrue(geometry.timelineWidth >= 0.dp)
+          assertTrue(geometry.timelineStart + geometry.timelineWidth <= geometry.mediaStart + geometry.mediaWidth)
+        }
+      }
+    }
   }
 
   @Test

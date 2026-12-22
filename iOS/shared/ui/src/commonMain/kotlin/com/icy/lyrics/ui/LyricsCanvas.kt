@@ -84,7 +84,6 @@ import com.icy.lyrics.media.NowPlayingSnapshot
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -686,6 +685,13 @@ private data class CanvasLineLayout(
   val measured: TextLayoutResult,
 )
 
+// Text is wrapped before the focus animation scales it around the center.
+// Cap only rows that would grow into the edge buttons. Changing the wrapping
+// width on every frame would make words jump between lines during the handoff.
+internal fun focusScaleForWidth(requested: Float, measuredWidth: Int, availableWidth: Int): Float =
+  if (measuredWidth <= 0) requested
+  else minOf(requested, availableWidth.coerceAtLeast(0).toFloat() / measuredWidth)
+
 private fun measureCanvasLine(
   line: LyricLineScene,
   focusPresentation: Boolean,
@@ -698,7 +704,6 @@ private fun measureCanvasLine(
   val fontScale = if (focusPresentation) transform.fontScale.toFloat() else 1f
   val baseFontSize = line.baseFontSize(focusPresentation, viewportWidthDp) * fontScale
   val lineOpacity = if (focusPresentation) transform.opacity.toFloat() else line.contentOpacity.toFloat()
-  val lineScale = if (focusPresentation) transform.scale.toFloat() else 1f
   val horizontalInset = viewportWidthPx * line.horizontalInsetFraction(focusPresentation)
   val maxTextWidth = (viewportWidthPx - horizontalInset * 2f).toInt().coerceAtLeast(1)
   val align = line.composeTextAlign()
@@ -726,7 +731,9 @@ private fun measureCanvasLine(
   return CanvasLineLayout(
     baseFontSize = baseFontSize,
     lineOpacity = lineOpacity,
-    lineScale = lineScale,
+    lineScale = if (focusPresentation) {
+      focusScaleForWidth(transform.scale.toFloat(), measured.size.width, maxTextWidth)
+    } else 1f,
     horizontalInset = horizontalInset,
     maxTextWidth = maxTextWidth,
     measured = measured,
@@ -742,17 +749,17 @@ private fun rememberAnimatedLyricsScene(
   if (target.highlightOnly) return target
 
   val animator = remember(document) { LyricsSceneSpringAnimator() }
-  val latestTarget = rememberUpdatedState(target)
-  val wakeups = remember(document) { Channel<Unit>(capacity = Channel.CONFLATED) }
+  val targets = remember(document) { MutableStateFlow(target) }
   var animated by remember(document) { mutableStateOf(target) }
-  SideEffect { wakeups.trySend(Unit) }
+  // Rendering a spring frame recomposes the canvas. Only a changed target
+  // (including an adjustment while paused) should wake a settled animator.
+  SideEffect { targets.value = target }
   LaunchedEffect(animator, reducedMotion) {
-    while (isActive) {
-      wakeups.receive()
+    targets.collect {
       do {
         withFrameNanos { frameTimeNanos ->
           animated = animator.animate(
-            scene = latestTarget.value,
+            scene = targets.value,
             frameTimeNanos = frameTimeNanos,
             snap = reducedMotion,
           )

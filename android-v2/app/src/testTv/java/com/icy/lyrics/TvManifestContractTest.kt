@@ -37,7 +37,14 @@ class TvManifestContractTest {
     assertNotNull(tvActivity)
     requireNotNull(tvActivity)
     assertEquals("true", tvActivity.androidAttribute("exported"))
-    assertEquals("landscape", tvActivity.androidAttribute("screenOrientation"))
+    // Let the host resize/rotate the window; the TV activity chooses the
+    // horizontal player UI independently of the physical orientation.
+    assertEquals("", tvActivity.androidAttribute("screenOrientation"))
+    assertEquals("true", tvActivity.androidAttribute("resizeableActivity"))
+    assertEquals("", tvActivity.androidAttribute("minAspectRatio"))
+    assertEquals("", tvActivity.androidAttribute("maxAspectRatio"))
+    val handledConfigurations = tvActivity.androidAttribute("configChanges").split('|')
+    assertTrue(handledConfigurations.containsAll(listOf("orientation", "screenSize", "smallestScreenSize")))
     val categories = tvActivity.getElementsByTagName("category").elements()
       .map { it.androidAttribute("name") }
     assertTrue("android.intent.category.LEANBACK_LAUNCHER" in categories)

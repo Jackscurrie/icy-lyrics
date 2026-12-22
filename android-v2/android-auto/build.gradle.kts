@@ -19,8 +19,7 @@ android {
 }
 
 dependencies {
-  // Exported only to the GitHub app flavor; never added to Play or TV.
-  api("androidx.car.app:app:1.7.0")
-  // Driving media browser and host-rendered media controls.
-  api("androidx.media:media:1.8.0")
+  // Connection status for the GitHub phone settings. Rendering uses the
+  // activity launched by the host, independently of the asynchronous signal.
+  api("androidx.car.app:app:1.8.0")
 }

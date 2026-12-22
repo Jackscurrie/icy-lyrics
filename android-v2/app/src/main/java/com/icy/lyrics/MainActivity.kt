@@ -2,68 +2,67 @@ package com.icy.lyrics
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.core.content.ContextCompat
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.icy.lyrics.core.platform.auth.SpotifyAuthorizationLaunch
 import com.icy.lyrics.ui.IcyLyricsApp
+import com.icy.lyrics.ui.AppDestination
 import com.icy.lyrics.ui.LocalIcyUiPlatform
 import com.icy.lyrics.ui.LocalOptionalMixedModePresentation
 import com.icy.lyrics.ui.rememberAndroidIcyUiPlatform
 import com.icy.lyrics.overlay.LyricsOverlayService
 import com.icy.lyrics.overlay.OverlayPreferences
-import com.icy.lyrics.overlay.OverlaySettingsEntry
 import com.icy.lyrics.overlay.OverlayIntroBanner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-  private val phoneSession: PhoneSessionLease by viewModels {
-    object : ViewModelProvider.Factory {
-      @Suppress("UNCHECKED_CAST")
-      override fun <T : ViewModel> create(modelClass: Class<T>): T =
-        (application as IcyLyricsApplication).container.acquirePhoneSession() as T
-    }
-  }
+  private val phoneSession by phoneSessionLease()
   private val viewModel get() = phoneSession.viewModel
   private var spotifyAuthorizationJob: Job? = null
   private var spotifyAuthorizationLaunch: SpotifyAuthorizationLaunch? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    // The player and Settings both draw dark surfaces, including in light system mode.
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+    )
     applySystemBars(resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
     setContent {
       val uiPlatform = rememberAndroidIcyUiPlatform()
-      val optionalMixedModePresentation = remember {
-        loadOptionalMixedModePresentation(this@MainActivity)
-      }
+      val phonePresentation = remember { CreatorSettingsPresentation(this@MainActivity) }
       CompositionLocalProvider(
         LocalIcyUiPlatform provides uiPlatform,
-        LocalOptionalMixedModePresentation provides optionalMixedModePresentation,
+        LocalOptionalMixedModePresentation provides phonePresentation,
       ) {
         val state by viewModel.state.collectAsStateWithLifecycle()
+        // Keep the active section while a library, legal or diagnostics detail page is open.
+        var section by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(state.destination) {
+          if (state.destination == AppDestination.PLAYER) section = null
+        }
         val configuration = androidx.compose.ui.platform.LocalConfiguration.current
         val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         LaunchedEffect(isLandscape) { viewModel.setLandscape(isLandscape) }
@@ -86,13 +85,7 @@ class MainActivity : ComponentActivity() {
             startActivity((application as IcyLyricsApplication).container.mediaTracker.notificationAccessIntent())
           },
           onRequestBluetoothPermission = {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-              bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-              // BLUETOOTH is an install-time permission through Android 11, so
-              // there is no runtime dialog to launch on these devices.
-              viewModel.refreshPermissions(hasBluetoothPermission())
-            }
+            bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
           },
           onPickTtml = {
             if (viewModel.prepareTtmlImport()) {
@@ -130,9 +123,16 @@ class MainActivity : ComponentActivity() {
           onDeleteSavedLyrics = viewModel::deleteSavedLyrics,
           onDismissMessage = viewModel::clearTransientMessage,
           launchExperienceEnabled = true,
-          additionalSettings = { OverlaySettingsEntry(this@MainActivity) },
+          settingsLayout = { back, entries ->
+            PhoneSettings(
+              this@MainActivity, state, section, { section = it }, back, entries,
+            )
+          },
           playerBottomBanner = {
-            OverlayIntroBanner(onSetup = { viewModel.navigate(com.icy.lyrics.ui.AppDestination.SETTINGS) })
+            OverlayIntroBanner(onSetup = {
+              section = OVERLAY_PAGE
+              viewModel.navigate(AppDestination.SETTINGS)
+            })
           },
         )
       }
@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-    viewModel.refreshPermissions(hasBluetoothPermission())
+    viewModel.refreshPermissions(hasPhoneBluetoothPermission())
     // Only restart an already opted-in overlay while a phone activity is visible.
     // Never request permission or launch a background service on first startup.
     OverlayPreferences(this).let { preferences ->
@@ -153,15 +153,6 @@ class MainActivity : ComponentActivity() {
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     applySystemBars(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
-  }
-
-  private fun hasBluetoothPermission(): Boolean {
-    val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      Manifest.permission.BLUETOOTH_CONNECT
-    } else {
-      Manifest.permission.BLUETOOTH
-    }
-    return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
   }
 
   private fun connectSpotify() {
@@ -207,7 +198,10 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun applySystemBars(immersive: Boolean) {
-    WindowCompat.setDecorFitsSystemWindows(window, !immersive)
+    // Keep the edge-to-edge contract from enableEdgeToEdge in BOTH orientations.
+    // The Compose screens consume safeDrawing insets themselves. Fitting decor in
+    // portrait would undo enableEdgeToEdge on older Android and double-pad content.
+    WindowCompat.setDecorFitsSystemWindows(window, false)
     WindowInsetsControllerCompat(window, window.decorView).apply {
       systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
       if (immersive) hide(WindowInsetsCompat.Type.systemBars()) else show(WindowInsetsCompat.Type.systemBars())

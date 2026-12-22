@@ -10,7 +10,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -26,6 +25,8 @@ enum class BluetoothIdentityKind {
   ADDRESS_HASH,
   FALLBACK_TYPE_AND_NAME,
   PLATFORM_ROUTE_UID,
+  /** An explicit local profile. It can be selected without access to paired devices. */
+  NAMED_PROFILE,
 }
 
 data class DeviceTiming(
@@ -133,10 +134,4 @@ class BluetoothTimingResolver(
       }
     }
     .distinctUntilChanged()
-
-  suspend fun rememberForCurrentRoute(offsetMs: Int): Boolean {
-    val selected = route.first() ?: return false
-    timings.save(selected, offsetMs)
-    return true
-  }
 }

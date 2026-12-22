@@ -1,5 +1,6 @@
 package com.icy.lyrics.overlay
 
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.app.KeyguardManager
 import android.app.Notification
@@ -13,7 +14,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
-import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -23,7 +23,6 @@ import android.provider.Settings
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Display
-import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -142,6 +141,11 @@ class LyricsOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner,
     }
   }
 
+  // TV removes this entire component from its manifest; R8 removes the unused
+  // implementation. Lint still visits shared sources and falsely reports its
+  // missing TV foregroundServiceType. PhoneDistributionContractTest verifies
+  // specialUse on both phone manifests; the TV packager forbids this service.
+  @SuppressLint("ForegroundServiceType")
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP || !Settings.canDrawOverlays(this)) {
       disableAndStop()
@@ -313,16 +317,7 @@ class LyricsOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner,
 
   private fun attachWindow(view: View, size: OverlaySize, position: OverlayPosition) {
     removeWindow()
-    val params = WindowManager.LayoutParams(
-      size.width, size.height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-      PixelFormat.TRANSLUCENT,
-    ).apply {
-      gravity = Gravity.TOP or Gravity.LEFT
-      x = position.x; y = position.y
-      layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
-      title = "Icy Lyrics floating window"
-    }
+    val params = overlayWindowLayoutParams(size, position)
     try {
       windows.addView(view, params)
       root = view

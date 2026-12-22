@@ -47,6 +47,8 @@ interface IcyUiPlatform {
   val onboardingCopy: IcyOnboardingCopy
   val emptyPlayerInstructions: String
   val aboutDescription: String
+  /** Android's edge-to-edge window must inset landscape content, not its background. */
+  val insetLandscapeContent: Boolean get() = false
   /** Null retains Android's existing default font and its existing metrics. */
   val fontFamily: FontFamily? get() = null
   /** Match the platform's rasterization policy without changing layout/style values. */

@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.IntentFilter
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +26,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.lifecycle.Lifecycle
+import com.icy.lyrics.MainActivity
 import com.icy.lyrics.ui.LocalIcyUiPlatform
 import com.icy.lyrics.ui.rememberAndroidIcyUiPlatform
 import org.junit.After
@@ -40,7 +40,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OverlaySettingsDeviceTest {
-  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+  @get:Rule val compose = createAndroidComposeRule<MainActivity>()
   private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
   private val context get() = instrumentation.targetContext
   private var originalValues: Map<String, *> = emptyMap<String, Any>()

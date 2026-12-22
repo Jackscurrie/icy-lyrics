@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -11,6 +12,7 @@ import android.view.KeyEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,6 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +105,12 @@ class TvMainActivity : ComponentActivity() {
         LocalOptionalMixedModePresentation provides null,
       ) {
         val state by viewModel.state.collectAsStateWithLifecycle()
+        // Android 16 dispatches Back through OnBackInvokedDispatcher rather than
+        // KEYCODE_BACK. Keep dismissing the transport overlay before leaving TV.
+        BackHandler(
+          enabled = state.destination == AppDestination.PLAYER &&
+            remoteNavigationState.overlayVisible,
+        ) { hideRemoteControls() }
         LaunchedEffect(Unit) { viewModel.setLandscape(true) }
         LaunchedEffect(state.settings.keepScreenAwake) {
           if (state.settings.keepScreenAwake) {
@@ -229,7 +238,9 @@ class TvMainActivity : ComponentActivity() {
                 remoteNavigationState.sourceBadgeVisible,
               enter = fadeIn(),
               exit = fadeOut(),
-              modifier = Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 20.dp),
+              modifier = Modifier.align(Alignment.TopStart)
+                .safeDrawingPadding()
+                .padding(start = 24.dp, top = 20.dp),
             ) {
               SourceBadge(state)
             }
@@ -241,8 +252,18 @@ class TvMainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    applyImmersiveWindow()
     viewModel.setLandscape(true)
     viewModel.refreshPermissions(hasBluetoothPermission())
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    // The window may resize or rotate, but this Leanback-only app still uses
+    // the responsive four-mode TV player, never the phone portrait screen.
+    enableEdgeToEdge()
+    applyImmersiveWindow()
+    viewModel.setLandscape(true)
   }
 
   private fun updateTvPerformanceMode(value: TvPerformanceMode) {

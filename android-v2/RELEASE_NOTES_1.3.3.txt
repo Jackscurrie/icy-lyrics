@@ -1,0 +1,18 @@
+Icy Lyrics Android 1.3.3 (build 16)
+
+Both phone editions
+- Open Settings and pick a category from the grid. Use the tabs to switch categories and Back to return to the grid.
+- In Settings > Timing, turn on Remember Bluetooth devices to save a separate delay for each identifiable audio device.
+- Tap Adjust timing to watch the lyrics while you drag the slider. Tap -10 or +10 to shift the lyrics 10 ms earlier or later. The app saves the change automatically.
+- The player and floating overlay account for screen cutouts and system bars. This release also includes smaller optimized builds and a rebuilt DataStore native library for 16 KB devices.
+
+GitHub edition
+- In Settings > Timing > Car timing > Manage cars, save a delay for each car. Link a paired Bluetooth device for automatic selection or choose a car manually for a trip.
+- Open Settings > Android Auto to preview the parked player, check a launch or share lyrics with a paired passenger device. Android Auto controls when the parked player is available.
+
+Installation
+- Both editions require Android 13 or later. Install the same edition you already use to keep its data.
+- GitHub.apk includes Android Auto. Play.apk and Play.aab exclude Android Auto. If you installed from Google Play, update through Google Play to keep the Play signing identity.
+- The two editions have separate app storage. Android TV has its own release.
+
+The android-v1.3.3 tag includes android-v2 and the shared code under iOS/shared. See android-v2/README.md for build and setup instructions.

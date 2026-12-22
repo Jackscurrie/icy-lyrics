@@ -22,6 +22,7 @@ import java.util.Date
 }
 
 class AndroidIcyUiPlatform(private val context: Context) : IcyUiPlatform {
+  override val insetLandscapeContent = true
   override val versionName: String get() = BuildConfig.VERSION_NAME
   override val onboardingCopy = androidIcyOnboardingCopy
   override val emptyPlayerInstructions =

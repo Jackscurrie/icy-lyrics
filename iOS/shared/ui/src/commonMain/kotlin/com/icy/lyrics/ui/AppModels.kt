@@ -4,6 +4,8 @@ import com.icy.lyrics.core.lyrics.model.LyricsDocument
 import com.icy.lyrics.core.lyrics.model.LyricsSource
 import com.icy.lyrics.core.lyrics.model.LyricsSyncKind
 import com.icy.lyrics.core.platform.diagnostics.SecretRedactor
+import com.icy.lyrics.core.platform.timing.BluetoothRoute
+import com.icy.lyrics.core.platform.timing.BluetoothIdentityKind
 import com.icy.lyrics.media.NowPlayingSnapshot
 
 enum class LandscapeMode(val label: String) {
@@ -98,8 +100,7 @@ data class AppSettings(
   val useLocalTtml: Boolean = true,
   val globalTimingOffsetMs: Int = 0,
   val rememberBluetoothOffsets: Boolean = true,
-  val activeBluetoothDeviceId: String? = null,
-  val activeBluetoothDeviceName: String? = null,
+  val activeBluetoothDevice: BluetoothRoute? = null,
   val activeBluetoothTimingOffsetMs: Int? = null,
   val mixedMediaSide: MixedMediaSide = MixedMediaSide.LEFT,
   val backgroundStyle: BackgroundStyle = BackgroundStyle.ANIMATED,
@@ -113,8 +114,13 @@ data class AppSettings(
   val appleMusicTokenSharingConsent: Boolean = false,
   val lrclibEnabled: Boolean = true,
 ) {
+  val namedTimingProfile: Boolean
+    get() = activeBluetoothDevice?.identityKind == BluetoothIdentityKind.NAMED_PROFILE
+  fun timingTarget(permission: Boolean): BluetoothRoute? = activeBluetoothDevice?.takeIf {
+    namedTimingProfile || (rememberBluetoothOffsets && permission)
+  }
   val effectiveTimingOffsetMs: Int
-    get() = activeBluetoothTimingOffsetMs ?: globalTimingOffsetMs
+    get() = activeBluetoothTimingOffsetMs?.takeIf { namedTimingProfile || rememberBluetoothOffsets } ?: globalTimingOffsetMs
 }
 
 data class ProviderAttemptUi(

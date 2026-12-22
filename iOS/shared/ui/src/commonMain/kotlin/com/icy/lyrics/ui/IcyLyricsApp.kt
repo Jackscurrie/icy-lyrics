@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -99,6 +100,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -137,6 +139,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.icy.lyrics.core.lyrics.model.LyricsSource
+import com.icy.lyrics.core.platform.timing.BluetoothRoute
 import com.icy.lyrics.media.NowPlayingSnapshot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -161,7 +164,7 @@ fun IcyLyricsApp(
   onSeek: (Long) -> Unit,
   onReload: () -> Unit,
   onGlobalTimingOffset: (Int) -> Unit,
-  onBluetoothTimingOffset: (Int?) -> Unit,
+  onBluetoothTimingOffset: (BluetoothRoute, Int?) -> Unit,
   onRememberBluetoothOffsets: (Boolean) -> Unit,
   onMixedMediaSide: (MixedMediaSide) -> Unit,
   onBackgroundStyle: (BackgroundStyle) -> Unit,
@@ -190,10 +193,27 @@ fun IcyLyricsApp(
   tvLandscapeChrome: TvLandscapeChrome? = null,
   onTvPerformanceMode: ((TvPerformanceMode) -> Unit)? = null,
   onTvPerformanceBackground: ((TvPerformanceBackground) -> Unit)? = null,
-  additionalSettings: (@Composable () -> Unit)? = null,
+  settingsLayout: SettingsLayout? = null,
   playerBottomBanner: @Composable () -> Unit = {},
 ) {
   val snackbarHost = remember { SnackbarHostState() }
+  val timingDevice = state.settings.timingTarget(state.bluetoothPermissionGranted)
+  // A route change cancels an unfinished drag and starts from the next output's
+  // own value. Never send pointer-up from the old slider to a different device.
+  var adjustTiming by rememberSaveable { mutableStateOf(false) }
+  var globalOnly by rememberSaveable { mutableStateOf(false) }
+  val adjusting = adjustTiming && state.destination == AppDestination.PLAYER && state.notificationAccess
+  val timing = if (adjusting) {
+    val device = timingDevice.takeUnless { globalOnly }
+    remember(device, globalOnly) {
+      LiveTimingAdjustment(device, state.settings.globalTimingOffsetMs,
+        state.settings.activeBluetoothTimingOffsetMs.takeIf { device != null })
+    }
+  } else null
+  LaunchedEffect(state.destination, state.notificationAccess) {
+    if (state.destination != AppDestination.PLAYER || !state.notificationAccess) adjustTiming = false
+  }
+  IcyBackHandler(enabled = adjusting) { adjustTiming = false }
   val reducedMotion = rememberReducedMotionEnabled()
   var previousNotificationAccess by remember { mutableStateOf(state.notificationAccess) }
   var initialAccessObserved by remember { mutableStateOf(false) }
@@ -252,7 +272,7 @@ fun IcyLyricsApp(
       contentWindowInsets = WindowInsets(0, 0, 0, 0),
       snackbarHost = { SnackbarHost(snackbarHost) },
       bottomBar = {
-        if (state.destination == AppDestination.PLAYER &&
+        if (timing == null && state.destination == AppDestination.PLAYER &&
           state.notificationAccess && entryPhase == AppEntryExperiencePhase.CONTENT
         ) playerBottomBanner()
       },
@@ -268,6 +288,11 @@ fun IcyLyricsApp(
             onRequestBluetoothPermission = onRequestBluetoothPermission,
             onGlobalTimingOffset = onGlobalTimingOffset,
             onBluetoothTimingOffset = onBluetoothTimingOffset,
+            onAdjustTiming = { editDefault ->
+              globalOnly = editDefault
+              adjustTiming = true
+              onNavigate(AppDestination.PLAYER)
+            },
             onRememberBluetoothOffsets = onRememberBluetoothOffsets,
             onMixedMediaSide = onMixedMediaSide,
             onBackgroundStyle = onBackgroundStyle,
@@ -290,7 +315,7 @@ fun IcyLyricsApp(
             tvPerformanceBackground = tvLandscapeChrome?.performanceBackground,
             onTvPerformanceMode = onTvPerformanceMode,
             onTvPerformanceBackground = onTvPerformanceBackground,
-            additionalSettings = additionalSettings,
+            settingsLayout = settingsLayout,
           )
           AppDestination.LIBRARY -> LibraryScreen(
             items = state.library,
@@ -311,6 +336,19 @@ fun IcyLyricsApp(
           )
           AppDestination.PLAYER -> PlayerHost(
             state = state,
+            liveTiming = timing,
+            timingPanel = { adjustment, sideBySide ->
+              LiveTimingPanel(
+                adjustment = adjustment,
+                sideBySide = sideBySide,
+                previewingDefault = globalOnly && timingDevice != null && state.settings.activeBluetoothTimingOffsetMs != null,
+                onSave = { value ->
+                  val route = adjustment.route
+                  if (route == null) onGlobalTimingOffset(value ?: 0) else onBluetoothTimingOffset(route, value)
+                },
+                onDone = { adjustTiming = false },
+              )
+            },
             isLandscape = isLandscape,
             onOpenNotificationAccess = {
               if (launchExperienceEnabled && !state.notificationAccess) {
@@ -341,7 +379,7 @@ fun IcyLyricsApp(
 }
 
 @Composable
-private fun PlayerHost(
+internal fun PlayerHost(
   state: IcyLyricsUiState,
   isLandscape: Boolean,
   onOpenNotificationAccess: () -> Unit,
@@ -359,6 +397,8 @@ private fun PlayerHost(
   landscapeRemoteCommands: Flow<LandscapeRemoteCommand>,
   onLandscapeRemoteActivateWithoutSelection: (() -> Unit)?,
   tvLandscapeChrome: TvLandscapeChrome?,
+  liveTiming: LiveTimingAdjustment? = null,
+  timingPanel: @Composable (LiveTimingAdjustment, Boolean) -> Unit = { _, _ -> },
 ) {
   if (!state.notificationAccess) {
     Onboarding(onOpenNotificationAccess)
@@ -382,10 +422,14 @@ private fun PlayerHost(
         ),
     ) {
       val snapshot = state.nowPlaying
-      if (snapshot == null) {
+      if (snapshot == null && liveTiming != null) {
+        LiveTimingLayout(null, onPlayPause, panel = { timingPanel(liveTiming, it) }) {
+          StatusMessage("Play a song to see its lyrics here.")
+        }
+      } else if (snapshot == null) {
         EmptyPlayer(onSettings)
       } else {
-        val playbackFrame by rememberPlaybackFrame(snapshot, state.settings.effectiveTimingOffsetMs)
+        val playbackFrame by rememberPlaybackFrame(snapshot, liveTiming?.value ?: state.settings.effectiveTimingOffsetMs)
         // The lyric clock includes the single shared +100 ms perceptual lead and user timing.
         // Transport remains on the raw media-session clock so seeking never inherits lyric offsets.
         val playbackPosition = playbackFrame?.rawPositionMs
@@ -400,7 +444,20 @@ private fun PlayerHost(
             ?.takeIf { it.performanceMode != TvPerformanceMode.OFF }
             ?.performanceBackground,
         ) {
-          if (isLandscape) {
+          if (liveTiming != null) {
+            LiveTimingLayout(snapshot, onPlayPause, panel = { timingPanel(liveTiming, it) }) {
+              LyricsStatusPane(
+                status = state.lyrics,
+                positionMs = position,
+                rawPositionMs = playbackPosition,
+                durationMs = snapshot.durationMs,
+                reveal = state.settings.revealEnabled,
+                focusPresentation = false,
+                modifier = Modifier.fillMaxSize(),
+                onSeek = onSeek,
+              )
+            }
+          } else if (isLandscape) {
             LandscapePlayer(
               state = state,
               snapshot = snapshot,
@@ -745,7 +802,12 @@ private fun LandscapePlayer(
   val optionalMixedModeActive =
     optionalMixedModePresentation?.isActive(state.settings.mixedMediaSide) == true
   val desktopEasing = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
-  BoxWithConstraints(Modifier.fillMaxSize()) {
+  // Android's artwork stays full bleed while content avoids cutouts and bars.
+  // Other native hosts retain their existing landscape safe-area policy.
+  val landscapeInsets = if (LocalIcyUiPlatform.current.insetLandscapeContent) {
+    Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+  } else Modifier
+  BoxWithConstraints(Modifier.fillMaxSize().then(landscapeInsets)) {
     val edgeWidth = landscapeEdgeGutter(maxWidth)
     val lyricsLayout = landscapeLyricsLayout(state.landscapeMode, state.settings.mixedMediaSide)
     val desktopMixedLayout = rememberDesktopMixedLayout(
@@ -757,27 +819,23 @@ private fun LandscapePlayer(
       forceStackedTimeline = tvLandscapeChrome != null,
     )
     val lyricsContentWidth = (maxWidth - lyricsLayout.outerHorizontalInset * 2).coerceAtLeast(0.dp)
-    val desiredLyricsX = if (state.landscapeMode == LandscapeMode.MIXED) {
-      desktopMixedLayout.lyricsStart
-    } else {
-      lyricsLayout.outerHorizontalInset + lyricsContentWidth * lyricsLayout.startFraction
-    }
-    val desiredLyricsWidth = if (state.landscapeMode == LandscapeMode.MIXED) {
-      desktopMixedLayout.lyricsWidth
-    } else {
-      lyricsContentWidth * lyricsLayout.widthFraction
-    }
+    // The media pane stays put while the separate lyric canvas moves in or out.
+    // Its inner edge must be the settled mixed boundary, even mid-transition.
+    val mixedBounds = landscapeLyricsBounds(
+      viewportWidth = maxWidth,
+      desiredStart = desktopMixedLayout.lyricsStart,
+      desiredWidth = desktopMixedLayout.lyricsWidth,
+      edgeGutter = edgeWidth,
+    )
     val safeLyricsBounds = if (state.landscapeMode == LandscapeMode.MIXED) {
-      landscapeLyricsBounds(
-        viewportWidth = maxWidth,
-        desiredStart = desiredLyricsX,
-        desiredWidth = desiredLyricsWidth,
-        edgeGutter = edgeWidth,
-      )
+      mixedBounds
     } else {
       // Focus lyrics already reserve this same seven-percent inset inside the
       // canvas. Keeping its host full-width avoids applying that inset twice.
-      LandscapeLyricsBounds(desiredLyricsX, desiredLyricsWidth)
+      LandscapeLyricsBounds(
+        lyricsLayout.outerHorizontalInset + lyricsContentWidth * lyricsLayout.startFraction,
+        lyricsContentWidth * lyricsLayout.widthFraction,
+      )
     }
     val targetLyricsX = safeLyricsBounds.start
     val targetLyricsWidth = safeLyricsBounds.width
@@ -891,7 +949,11 @@ private fun LandscapePlayer(
             snapshot = snapshot,
             playbackPositionMs = playbackPositionMs,
             layout = desktopMixedLayout,
-            lyricsEdge = lyricsX,
+            lyricsEdge = if (state.settings.mixedMediaSide == MixedMediaSide.LEFT) {
+              mixedBounds.start
+            } else {
+              mixedBounds.start + mixedBounds.width
+            },
             onPlayPause = onPlayPause,
             onPrevious = onPrevious,
             onNext = onNext,
@@ -949,21 +1011,21 @@ private fun LandscapePlayer(
         onRemoteActivateWithoutSelection = onRemoteActivateWithoutSelection,
       )
     }
+    val transportInset = if (optionalMixedModeActive && state.landscapeMode == LandscapeMode.MIXED) {
+      optionalMixedModePresentation.edgeNavigationBottomInset
+    } else 0.dp
     LandscapeEdge(
       left = true,
       enabled = state.landscapeMode != LandscapeMode.ARTWORK_ONLY,
       width = edgeWidth,
-      bottomInset = if (optionalMixedModeActive && state.landscapeMode == LandscapeMode.MIXED) {
-        optionalMixedModePresentation?.edgeNavigationBottomInset ?: 0.dp
-      } else {
-        0.dp
-      },
+      bottomInset = if (state.settings.mixedMediaSide == MixedMediaSide.LEFT) transportInset else 0.dp,
       onClick = { onStep(-1) },
     )
     LandscapeEdge(
       left = false,
       enabled = state.landscapeMode != LandscapeMode.LYRICS,
       width = edgeWidth,
+      bottomInset = if (state.settings.mixedMediaSide == MixedMediaSide.RIGHT) transportInset else 0.dp,
       onClick = { onStep(1) },
     )
     // Keep the settled mixed view visually identical to desktop. Settings stay
@@ -1869,12 +1931,14 @@ internal fun PlaybackTimeline(
   val density = LocalDensity.current
   val fontScale = density.fontScale
   val popupOffsetPx = with(density) { scrubPopupVerticalOffset(fontScale).roundToPx() }
-  val timelineModifier = modifier
+  // Confine the slider's expanded touch bounds to the media pane. Only round
+  // the TV focus box so the corners don't mask the outer digits of the times.
+  val timelineModifier = if (!focused) modifier.clipToBounds() else modifier
     .clip(RoundedCornerShape(14.dp))
-    .background(if (focused) Color.Black.copy(alpha = 0.46f) else Color.Transparent)
+    .background(Color.Black.copy(alpha = 0.46f))
     .border(
       width = 1.dp,
-      color = if (focused) Color.White.copy(alpha = 0.38f) else Color.Transparent,
+      color = Color.White.copy(alpha = 0.38f),
       shape = RoundedCornerShape(14.dp),
     )
   val slider: @Composable (Modifier) -> Unit = { sliderModifier ->
@@ -2258,6 +2322,11 @@ internal fun SourceBadge(state: IcyLyricsUiState) {
   )
 }
 
+/** The phone can arrange the same controls in tabs. Other shells keep the continuous list. */
+enum class SettingsSection { LIBRARY, CREATOR, TIMING, DISPLAY, SOURCES, DIAGNOSTICS, ABOUT }
+
+typealias SettingsLayout = @Composable (onBack: () -> Unit, entries: LazyListScope.(SettingsSection) -> Unit) -> Unit
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsScreen(
@@ -2268,7 +2337,8 @@ private fun SettingsScreen(
   onReload: () -> Unit,
   onRequestBluetoothPermission: () -> Unit,
   onGlobalTimingOffset: (Int) -> Unit,
-  onBluetoothTimingOffset: (Int?) -> Unit,
+  onBluetoothTimingOffset: (BluetoothRoute, Int?) -> Unit,
+  onAdjustTiming: (globalOnly: Boolean) -> Unit,
   onRememberBluetoothOffsets: (Boolean) -> Unit,
   onMixedMediaSide: (MixedMediaSide) -> Unit,
   onBackgroundStyle: (BackgroundStyle) -> Unit,
@@ -2291,41 +2361,28 @@ private fun SettingsScreen(
   tvPerformanceBackground: TvPerformanceBackground?,
   onTvPerformanceMode: ((TvPerformanceMode) -> Unit)?,
   onTvPerformanceBackground: ((TvPerformanceBackground) -> Unit)?,
-  additionalSettings: (@Composable () -> Unit)?,
+  settingsLayout: SettingsLayout?,
 ) {
   val settings = state.settings
   val uriHandler = LocalUriHandler.current
   val optionalMixedModePresentation = LocalOptionalMixedModePresentation.current
   var showAppleMusicConsent by remember { mutableStateOf(false) }
-  val initialFocusRequester = remember { FocusRequester() }
-  LaunchedEffect(requestInitialFocus) {
-    if (requestInitialFocus) initialFocusRequester.requestFocus()
-  }
-  Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 18.dp)) {
-    ScreenHeader(
-      title = "Settings",
-      onBack = onBack,
-      backModifier = Modifier.focusRequester(initialFocusRequester),
-    )
-    LazyColumn(
-      modifier = Modifier.fillMaxSize(),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      if (additionalSettings != null) item { additionalSettings() }
-      item {
+  val entries: LazyListScope.(SettingsSection) -> Unit = { section ->
+    when (section) {
+      SettingsSection.LIBRARY -> item {
         SettingsCard("Local lyrics") {
           Text(
             "Imported TTML is always saved to your local library.",
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.58f),
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onPickTtml) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(6.dp)); Text("Import TTML") }
             TextButton(onClick = { onNavigate(AppDestination.LIBRARY) }) { Text("Open library") }
           }
         }
       }
-      optionalMixedModePresentation?.let { presentation ->
+      SettingsSection.CREATOR -> optionalMixedModePresentation?.let { presentation ->
         item {
           presentation.SettingsEntry(
             snapshot = state.nowPlaying,
@@ -2333,112 +2390,115 @@ private fun SettingsScreen(
           )
         }
       }
-      item {
-        SettingsCard("Timing") {
-          TimingSlider(
-            value = settings.globalTimingOffsetMs,
-            onChange = onGlobalTimingOffset,
-            tvRemoteNavigationEnabled = tvRemoteNavigationEnabled,
-          )
-          TextButton(onClick = { onGlobalTimingOffset(0) }) { Text("Reset global timing") }
+      SettingsSection.TIMING -> item {
+        SettingsCard(if (settingsLayout == null) "Timing" else "Lyric timing") {
+          val device = settings.timingTarget(state.bluetoothPermissionGranted)
+          if (tvRemoteNavigationEnabled) {
+            TimingSlider(settings.globalTimingOffsetMs, onGlobalTimingOffset, tvRemoteNavigationEnabled = true)
+            TextButton(onClick = { onGlobalTimingOffset(0) }) { Text("Reset global timing") }
+          } else {
+            TimingSettingsActions(
+              device = device,
+              settings = settings,
+              onAdjust = onAdjustTiming,
+              onReset = {
+                if (device != null) onBluetoothTimingOffset(device, null) else onGlobalTimingOffset(0)
+              },
+            )
+          }
           ToggleRow(
             "Remember Bluetooth devices",
-            "A device-specific value replaces the global value while connected.",
+            "Save a separate lyric delay for each Bluetooth audio output.",
             settings.rememberBluetoothOffsets,
             onRememberBluetoothOffsets,
           )
-          if (!state.bluetoothPermissionGranted) {
+          if (!state.bluetoothPermissionGranted && settings.rememberBluetoothOffsets) {
             Button(onClick = onRequestBluetoothPermission) {
               Icon(Icons.Default.Bluetooth, null); Spacer(Modifier.width(6.dp)); Text("Allow Bluetooth devices")
             }
-          } else if (settings.activeBluetoothDeviceName != null && settings.rememberBluetoothOffsets) {
+          } else if (device != null && tvRemoteNavigationEnabled) {
             val deviceOffset = settings.activeBluetoothTimingOffsetMs ?: settings.globalTimingOffsetMs
-            Text("Connected: ${settings.activeBluetoothDeviceName}", fontWeight = FontWeight.SemiBold)
-            TimingSlider(
-              value = deviceOffset,
-              onChange = { onBluetoothTimingOffset(it) },
-              tvRemoteNavigationEnabled = tvRemoteNavigationEnabled,
-            )
-            TextButton(onClick = { onBluetoothTimingOffset(null) }) { Text("Use global timing") }
-          } else if (settings.activeBluetoothDeviceName != null) {
-            Text(
-              "Connected: ${settings.activeBluetoothDeviceName}; using global timing (${offsetLabel(settings.globalTimingOffsetMs)}).",
-              color = Color.White.copy(alpha = 0.58f),
-            )
-          } else {
+            Text("Connected: ${device.displayName}", fontWeight = FontWeight.SemiBold)
+            androidx.compose.runtime.key(device.deviceKey) {
+              TimingSlider(deviceOffset, { onBluetoothTimingOffset(device, it) }, tvRemoteNavigationEnabled = true)
+            }
+            TextButton(onClick = { onBluetoothTimingOffset(device, null) }) { Text("Use global timing") }
+          } else if (device == null && settings.rememberBluetoothOffsets) {
             Text("No Bluetooth media device is active.", color = Color.White.copy(alpha = 0.58f))
           }
         }
       }
-      item {
-        SettingsCard("Fullscreen") {
-          ToggleRow(
-            "Artwork background",
-            "Turn off for a plain black background.",
-            settings.backgroundEnabled,
-            onBackgroundEnabled,
-          )
-          if (settings.backgroundEnabled) {
-            Text("Background style", style = MaterialTheme.typography.titleSmall)
-            ChoiceRow(BackgroundStyle.entries, settings.backgroundStyle, { it.label }, onBackgroundStyle)
-          }
-          ToggleRow("Reveal", "Hide lyrics until they are sung.", settings.revealEnabled, onRevealEnabled)
-          Text("Mixed layout", style = MaterialTheme.typography.titleSmall)
-          ChoiceRow(MixedMediaSide.entries, settings.mixedMediaSide, { it.label }, onMixedMediaSide)
-          ToggleRow("Keep screen awake", "Prevent the display from sleeping while Icy Lyrics is open.", settings.keepScreenAwake, onKeepScreenAwake)
-        }
-      }
-      if (
-        tvPerformanceMode != null &&
-        tvPerformanceBackground != null &&
-        onTvPerformanceMode != null &&
-        onTvPerformanceBackground != null
-      ) {
+      SettingsSection.DISPLAY -> {
         item {
-          SettingsCard("TV performance") {
+          SettingsCard("Fullscreen") {
             ToggleRow(
-              "Performance mode",
-              "Stops decorative animation so lyric rendering gets priority.",
-              tvPerformanceMode != TvPerformanceMode.OFF,
-            ) { enabled ->
-              onTvPerformanceMode(
-                if (enabled) TvPerformanceMode.PERFORMANCE else TvPerformanceMode.OFF,
-              )
+              "Artwork background",
+              "Turn off for a plain black background.",
+              settings.backgroundEnabled,
+              onBackgroundEnabled,
+            )
+            if (settings.backgroundEnabled) {
+              Text("Background style", style = MaterialTheme.typography.titleSmall)
+              ChoiceRow(BackgroundStyle.entries, settings.backgroundStyle, { it.label }, onBackgroundStyle)
             }
-            if (tvPerformanceMode != TvPerformanceMode.OFF) {
-              Text("Lyric motion", style = MaterialTheme.typography.titleSmall)
-              ChoiceRow(
-                values = listOf(TvPerformanceMode.PERFORMANCE, TvPerformanceMode.ULTRA),
-                selected = tvPerformanceMode,
-                label = { it.label },
-                onSelected = onTvPerformanceMode,
-              )
-              Text(
-                if (tvPerformanceMode == TvPerformanceMode.ULTRA) {
-                  "Ultra highlights words in time without word movement."
-                } else {
-                  "Performance keeps the full animated lyric treatment."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.66f),
-              )
-              Text("Static background", style = MaterialTheme.typography.titleSmall)
-              ChoiceRow(
-                values = TvPerformanceBackground.entries,
-                selected = tvPerformanceBackground,
-                label = { it.label },
-                onSelected = onTvPerformanceBackground,
-              )
-              Text(
-                "The animated background and wavy scrubber are disabled in both performance modes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.66f),
-              )
+            ToggleRow("Reveal", "Hide lyrics until they are sung.", settings.revealEnabled, onRevealEnabled)
+            Text("Mixed layout", style = MaterialTheme.typography.titleSmall)
+            ChoiceRow(MixedMediaSide.entries, settings.mixedMediaSide, { it.label }, onMixedMediaSide)
+            ToggleRow("Keep screen awake", "Prevent the display from sleeping while Icy Lyrics is open.", settings.keepScreenAwake, onKeepScreenAwake)
+          }
+        }
+        if (
+          tvPerformanceMode != null &&
+          tvPerformanceBackground != null &&
+          onTvPerformanceMode != null &&
+          onTvPerformanceBackground != null
+        ) {
+          item {
+            SettingsCard("TV performance") {
+              ToggleRow(
+                "Performance mode",
+                "Stops decorative animation so lyric rendering gets priority.",
+                tvPerformanceMode != TvPerformanceMode.OFF,
+              ) { enabled ->
+                onTvPerformanceMode(
+                  if (enabled) TvPerformanceMode.PERFORMANCE else TvPerformanceMode.OFF,
+                )
+              }
+              if (tvPerformanceMode != TvPerformanceMode.OFF) {
+                Text("Lyric motion", style = MaterialTheme.typography.titleSmall)
+                ChoiceRow(
+                  values = listOf(TvPerformanceMode.PERFORMANCE, TvPerformanceMode.ULTRA),
+                  selected = tvPerformanceMode,
+                  label = { it.label },
+                  onSelected = onTvPerformanceMode,
+                )
+                Text(
+                  if (tvPerformanceMode == TvPerformanceMode.ULTRA) {
+                    "Ultra highlights words in time without word movement."
+                  } else {
+                    "Performance keeps the full animated lyric treatment."
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Color.White.copy(alpha = 0.66f),
+                )
+                Text("Static background", style = MaterialTheme.typography.titleSmall)
+                ChoiceRow(
+                  values = TvPerformanceBackground.entries,
+                  selected = tvPerformanceBackground,
+                  label = { it.label },
+                  onSelected = onTvPerformanceBackground,
+                )
+                Text(
+                  "The animated background and wavy scrubber are disabled in both performance modes.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Color.White.copy(alpha = 0.66f),
+                )
+              }
             }
           }
         }
       }
-      item {
+      SettingsSection.SOURCES -> item {
         SettingsCard("Lyric sources") {
           ChoiceRow(SourceStrategy.entries, settings.sourceStrategy, { it.label }, onSourceStrategy)
           Text(
@@ -2488,7 +2548,7 @@ private fun SettingsScreen(
           }
         }
       }
-      item {
+      SettingsSection.DIAGNOSTICS -> item {
         SettingsCard("Troubleshooting") {
           ToggleRow("Debug logging", "Keep privacy-safe provider and playback diagnostics.", settings.debugEnabled, onDebugEnabled)
           Button(onClick = { onNavigate(AppDestination.DEBUG) }) {
@@ -2496,33 +2556,49 @@ private fun SettingsScreen(
           }
         }
       }
-      item {
-        SettingsCard("Privacy") {
-          Text(
-            "See how Icy Lyrics handles playback access, lyric requests, local TTML, Spotify credentials, Bluetooth timing, and diagnostics.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White.copy(alpha = 0.58f),
-          )
-          TextButton(onClick = { uriHandler.openUri(LegalInfo.PRIVACY_POLICY_URL) }) {
-            Text("Open privacy policy")
+      SettingsSection.ABOUT -> {
+        item {
+          SettingsCard("Privacy") {
+            Text(
+              "See how Icy Lyrics handles playback access, lyric requests, local TTML, Spotify credentials, Bluetooth timing, and diagnostics.",
+              style = MaterialTheme.typography.bodySmall,
+              color = Color.White.copy(alpha = 0.58f),
+            )
+            TextButton(onClick = { uriHandler.openUri(LegalInfo.PRIVACY_POLICY_URL) }) {
+              Text("Open privacy policy")
+            }
+          }
+        }
+        item {
+          SettingsCard("About & legal") {
+            Text(
+              "View credits, copyright notices, licenses, and project links.",
+              style = MaterialTheme.typography.bodySmall,
+              color = Color.White.copy(alpha = 0.58f),
+            )
+            Button(onClick = { onNavigate(AppDestination.ABOUT_LEGAL) }) {
+              Icon(Icons.Default.Info, null)
+              Spacer(Modifier.width(6.dp))
+              Text("Credits and licenses")
+            }
           }
         }
       }
-      item {
-        SettingsCard("About & legal") {
-          Text(
-            "View credits, copyright notices, licenses, and project links.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White.copy(alpha = 0.58f),
-          )
-          Button(onClick = { onNavigate(AppDestination.ABOUT_LEGAL) }) {
-            Icon(Icons.Default.Info, null)
-            Spacer(Modifier.width(6.dp))
-            Text("Credits and licenses")
-          }
-        }
+    }
+  }
+  if (settingsLayout != null) {
+    settingsLayout(onBack, entries)
+  } else {
+    val initialFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(requestInitialFocus) {
+      if (requestInitialFocus) initialFocusRequester.requestFocus()
+    }
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 18.dp)) {
+      ScreenHeader("Settings", onBack, backModifier = Modifier.focusRequester(initialFocusRequester))
+      LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsSection.entries.forEach { entries(it) }
+        item { Spacer(Modifier.height(20.dp)) }
       }
-      item { Spacer(Modifier.height(20.dp)) }
     }
   }
   if (showAppleMusicConsent) {
@@ -2750,7 +2826,7 @@ private fun DebugScreen(
 }
 
 @Composable
-private fun ScreenHeader(
+internal fun ScreenHeader(
   title: String,
   onBack: () -> Unit,
   backModifier: Modifier = Modifier,
@@ -2771,7 +2847,7 @@ private fun ScreenHeader(
 }
 
 @Composable
-private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
   Surface(shape = RoundedCornerShape(16.dp), color = Color.White.copy(alpha = 0.07f), modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })

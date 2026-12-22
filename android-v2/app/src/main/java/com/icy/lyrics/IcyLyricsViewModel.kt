@@ -11,14 +11,18 @@ import com.icy.lyrics.core.lyrics.model.TrackIdentity
 import com.icy.lyrics.core.platform.auth.SpotifyAuthorizationLaunch
 import com.icy.lyrics.core.platform.auth.SpotifyAuthorizationResult
 import com.icy.lyrics.core.platform.diagnostics.SecretRedactor
+import com.icy.lyrics.core.platform.timing.BluetoothRoute
 import com.icy.lyrics.ui.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
 class IcyLyricsViewModel(application: Application) : AndroidViewModel(application) {
   private val container = (application as IcyLyricsApplication).container
   private val services = container.services
-  private val controller = MobileController(viewModelScope, AndroidMobileBackend(services), object : PlaybackGateway {
+  private val bluetoothAccess = MutableStateFlow(application.hasPhoneBluetoothPermission())
+  internal val playbackBackend = AndroidMobileBackend(services).forPlayback(application, viewModelScope, bluetoothAccess)
+  private val controller = MobileController(viewModelScope, playbackBackend, object : PlaybackGateway {
     override val snapshots get() = container.mediaTracker.snapshots
     override fun playPause() = container.mediaTracker.playPause()
     override fun previous() { container.mediaTracker.previous() }
@@ -41,6 +45,7 @@ class IcyLyricsViewModel(application: Application) : AndroidViewModel(applicatio
     refreshDiagnosticEnvironment()
     container.mediaTracker.start()
     services.bluetoothRouteMonitor.refreshPermission()
+    bluetoothAccess.value = bluetoothPermissionGranted
     mutableState.update {
       it.copy(
         notificationAccess = container.mediaTracker.hasNotificationAccess(),
@@ -63,7 +68,7 @@ class IcyLyricsViewModel(application: Application) : AndroidViewModel(applicatio
   }
   fun seekTo(positionMs: Long) { controller.seekTo(positionMs) }
   fun setGlobalTimingOffset(value: Int) { controller.setGlobalTimingOffset(value) }
-  fun setBluetoothTimingOffset(value: Int?) { controller.setBluetoothTimingOffset(value) }
+  fun setBluetoothTimingOffset(route: BluetoothRoute, value: Int?) { controller.setBluetoothTimingOffset(route, value) }
   fun setRememberBluetoothOffsets(value: Boolean) { controller.setRememberBluetoothOffsets(value) }
   fun setMixedMediaSide(value: MixedMediaSide) { controller.setMixedMediaSide(value) }
   fun setBackgroundStyle(value: BackgroundStyle) { controller.setBackgroundStyle(value) }

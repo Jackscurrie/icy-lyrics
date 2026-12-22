@@ -6,6 +6,7 @@ plugins {
   id("com.android.application")
   id("org.jetbrains.kotlin.plugin.compose")
   id("org.jetbrains.kotlin.plugin.serialization")
+  id("icy.datastore-native")
 }
 
 val localProperties = Properties().apply {
@@ -41,6 +42,15 @@ val phoneVersionName = phoneRelease.getProperty("versionName")
   ?: error("phone-release.properties requires a semantic versionName")
 val phoneVersionCode = phoneRelease.getProperty("versionCode")?.toIntOrNull()
   ?.takeIf { it > 10 } ?: error("Phone versionCode must be greater than the released TV code 10")
+val tvRelease = Properties().apply {
+  rootProject.file("tv-release.properties").inputStream().use(::load)
+}
+val tvVersionName = tvRelease.getProperty("versionName")
+  ?.takeIf { it.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")) }
+  ?: error("tv-release.properties requires a semantic versionName")
+val tvVersionCode = tvRelease.getProperty("versionCode")?.toIntOrNull()
+  ?.takeIf { it > 11 && it != phoneVersionCode }
+  ?: error("TV versionCode must be above released code 11 and distinct from the phone code")
 // Explicit opt-in for locally shared test APKs; public release builds remain unlabelled.
 val icyTestBuildLabel = providers.gradleProperty("icyTestBuildLabel").orNull.orEmpty()
   .replace(Regex("[^A-Za-z0-9._-]"), "-")
@@ -97,8 +107,8 @@ android {
     create("tv") {
       dimension = "distribution"
       minSdk = 30
-      versionCode = 10
-      versionName = "1.2.3"
+      versionCode = tvVersionCode
+      versionName = tvVersionName
       uploadSigningConfig?.let { signingConfig = it }
       buildConfigField("boolean", "ANDROID_AUTO_INCLUDED", "false")
     }
@@ -113,6 +123,14 @@ android {
   buildFeatures {
     buildConfig = true
     compose = true
+  }
+
+  buildTypes {
+    getByName("release") {
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
   }
 
   compileOptions {
@@ -161,6 +179,11 @@ dependencies {
   androidTestImplementation("androidx.test.ext:junit:1.3.0")
   androidTestImplementation("androidx.test:core:1.7.0")
   androidTestImplementation("androidx.test:runner:1.7.0")
+  // Device tests exercise real persistence and the rebuilt JNI on the debug app.
+  // The independent :release-smoke module tests the signed, optimized APK externally.
+  androidTestImplementation("androidx.datastore:datastore-core:1.2.0")
+  androidTestImplementation("androidx.datastore:datastore-preferences:1.2.0")
+  androidTestImplementation("androidx.room:room-runtime:2.8.3")
   androidTestImplementation("com.squareup.okhttp3:okhttp:5.3.2")
   androidTestImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
   androidTestImplementation("com.squareup.okhttp3:okhttp-tls:5.3.2")
@@ -250,11 +273,28 @@ val verifyPhoneDistributionParity = tasks.register("verifyPhoneDistributionParit
   }
 }
 
+val verifyReleaseOptimization = tasks.register("verifyReleaseOptimization") {
+  group = "verification"
+  description = "Prevents shipping unoptimized releases or colliding Play version codes."
+  doLast {
+    val release = android.buildTypes.getByName("release")
+    check(release.isMinifyEnabled && release.isShrinkResources && !release.isDebuggable) {
+      "All release channels must enable R8/code and resource shrinking without debugging."
+    }
+    check(phoneVersionCode > 11 && tvVersionCode > 11 && phoneVersionCode != tvVersionCode) {
+      "Phone and TV must use unique version codes above the existing code 11."
+    }
+    check(release.proguardFiles.any { it.name.startsWith("proguard-android-optimize.txt") }) {
+      "Use the optimizing Android defaults, not the legacy non-optimizing rules."
+    }
+  }
+}
+
 tasks.register("assemblePhoneReleasePair") {
   group = "build"
   description = "Tests and packages BOTH phone releases together; never publishes a single-channel update."
   dependsOn(
-    verifyPhoneDistributionParity,
+    verifyPhoneDistributionParity, verifyReleaseOptimization,
     ":core:lyrics:testDebugUnitTest", ":core:platform:testDebugUnitTest",
     "testPlayDebugUnitTest", "testGithubDebugUnitTest",
     "lintPlayRelease", "lintGithubRelease",
@@ -262,6 +302,16 @@ tasks.register("assemblePhoneReleasePair") {
   )
 }
 
+tasks.register("assembleTvReleasePackage") {
+  group = "build"
+  description = "Tests and packages the independently versioned TV release without Android Auto."
+  dependsOn(
+    verifyTvDistributionBoundary, verifyReleaseOptimization,
+    ":core:lyrics:testDebugUnitTest", ":core:platform:testDebugUnitTest",
+    "testTvDebugUnitTest", "lintTvRelease", "assembleTvRelease", "bundleTvRelease",
+  )
+}
+
 tasks.named("check").configure {
-  dependsOn(verifyPhoneDistributionParity, verifyTvDistributionBoundary)
+  dependsOn(verifyPhoneDistributionParity, verifyTvDistributionBoundary, verifyReleaseOptimization)
 }

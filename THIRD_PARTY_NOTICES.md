@@ -15,6 +15,16 @@ Icy Lyrics also preserves compatibility with the Spicy Lyrics API where needed f
 
 The software is provided without warranty; see `LICENSE` for the complete terms.
 
+## AndroidX DataStore native counter (Android)
+
+The Android apps rebuild the AndroidX DataStore 1.2.0 shared counter using a newer
+Android NDK for 16 KB page-size compatibility. The upstream C++ implementation is
+unchanged. Copyright The Android Open Source Project; Apache License 2.0.
+Source revision, hashes, build changes, and the full license are preserved under
+[`android-v2/datastore-counter`](android-v2/datastore-counter/UPSTREAM.md), with
+the license and notice also included in the app assets. This does not change
+DataStore's Kotlin code, APIs, or stored data format.
+
 ## Kawarp
 
 The animated album-art background includes an adaptation of the shader and rendering ideas in [`@kawarp/core`](https://github.com/better-lyrics/kawarp), version 1.2.0.

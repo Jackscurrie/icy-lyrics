@@ -5,7 +5,7 @@
     <item name="android:windowNoTitle">true</item>
     <item name="android:windowLightStatusBar">false</item>
     <item name="android:windowLightNavigationBar">false</item>
-    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    <item name="android:windowLayoutInDisplayCutoutMode">always</item>
     <item name="android:colorAccent">#8FD7FF</item>
   </style>
 </resources>
